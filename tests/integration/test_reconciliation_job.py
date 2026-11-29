@@ -132,22 +132,28 @@ def test_daily_terminal_event_includes_all_available_outcomes(monkeypatch, capfd
         monkeypatch.setattr(warehouse, "release_fitbit_lease", broken)
     try:
         result = job.run_daily_from_env()
-        assert result == int(failure not in {"none", "busy"})
+        assert result == int(failure not in {"none", "busy", "steps_heatmap"})
         entries = [json.loads(line) for line in capfd.readouterr().err.splitlines()]
         events = [entry for entry in entries if entry.get("event") == "reconciliation"]
         assert [entry["status"] for entry in events] == [
             "running",
-            "succeeded" if failure == "none" else "deferred" if failure == "busy" else "failed",
+            "succeeded"
+            if failure in {"none", "steps_heatmap"}
+            else "deferred"
+            if failure == "busy"
+            else "failed",
         ]
         assert events[0]["severity"] == "INFO"
-        assert events[-1]["severity"] == ("INFO" if failure in {"none", "busy"} else "ERROR")
+        assert events[-1]["severity"] == (
+            "INFO" if failure in {"none", "busy", "steps_heatmap"} else "ERROR"
+        )
         summary = events[-1]["summary"]
         assert "dbt" not in summary
         assert summary["run_id"] == events[0]["summary"]["run_id"]
         assert summary["target_date"] and summary["started_at"] and summary["completed_at"]
         assert (
             summary["failed_stage"] is None
-            if failure in {"none", "busy"}
+            if failure in {"none", "busy", "steps_heatmap"}
             else summary["failed_stage"] is not None
         )
         if "owntracks" in phases and failure != "owntracks-exception":
@@ -161,9 +167,12 @@ def test_daily_terminal_event_includes_all_available_outcomes(monkeypatch, capfd
         if failure in {"fitbit-exception", "fitbit-connection"}:
             assert summary["failed_stage"] == "fitbit"
             assert "owntracks" not in phases
-        if failure == "steps_heatmap":
-            assert summary["failed_stage"] == "steps_heatmap"
-        assert len(pings) == int(failure in {"none", "close"})
+        if failure in {"none", "steps_heatmap"}:
+            # The heartbeat precedes the decorative profile image and survives its failure.
+            assert summary["steps_heatmap"] == (
+                "failed" if failure == "steps_heatmap" else "published"
+            )
+        assert len(pings) == int(failure in {"none", "close", "steps_heatmap"})
         assert {r for r in warehouse.relation_names() if r.startswith("ops.")} == {
             "ops.job_lock",
             "ops.schema_migration",

@@ -143,10 +143,6 @@ def _run_daily() -> int:
         if fitbit_busy:
             status = "deferred"
         else:
-            if bucket := os.environ.get("PDP_PROFILE_BUCKET"):
-                stage = "steps_heatmap"
-                with network_phase("daily_steps_heatmap"):
-                    profile_steps.publish(warehouse, target_date, bucket, timeout=remaining())
             stage = "heartbeat"
             remaining()
             publish_http_heartbeat(
@@ -160,6 +156,15 @@ def _run_daily() -> int:
                 },
             )
             status = "succeeded"
+            if bucket := os.environ.get("PDP_PROFILE_BUCKET"):
+                # The profile image is decorative; its failure must not fail ingestion monitoring.
+                try:
+                    with network_phase("daily_steps_heatmap"):
+                        profile_steps.publish(warehouse, target_date, bucket, timeout=remaining())
+                    details["steps_heatmap"] = "published"
+                except Exception:
+                    LOGGER.exception("daily steps heatmap publish failed")
+                    details["steps_heatmap"] = "failed"
     except Exception:
         LOGGER.exception("daily stage failed: %s", stage)
         details["failed_stage"] = details["failed_stage"] or stage

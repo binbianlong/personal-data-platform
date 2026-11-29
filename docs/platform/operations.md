@@ -93,7 +93,7 @@ OwnTracksのGCS保存完了通知はPub/Subから非公開workerへpushし、DB 
 1. Fitbit APIから16種別のTokyo直近2完了日を再照合する。
 2. OwnTracksの無期限Rawとbase IDを照合し、未取込分を補修する。
 3. iPhone・Macの必須relationが存在しqueryできることを検査する。Macの稼働鮮度の監査ではない。
-4. 歩数ヒートマップを生成し、Healthchecksへ外部成功pingを1回送る。
+4. Healthchecksへ外部成功pingを1回送り、その後に歩数ヒートマップを生成する。ヒートマップの失敗はログの`summary.steps_heatmap="failed"`に残し、日次の成否には含めない。
 5. 成功・失敗・延期と各段階の結果をJSONログへ残す。
 
 Fitbitの取得やOwnTracksの補修で失敗結果が返っても、DB接続が利用できれば残りのソースを検査する。
