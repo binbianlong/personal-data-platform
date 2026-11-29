@@ -15,5 +15,5 @@ raw/owntracks/v1/<device_key>/location/YYYY/MM/DD/YYYYMMDDThhmmssZ_<sha256>.json
 
 `location_point_id`は端末と内容のhashから決まり、同じ時刻でも内容が異なる測位を保持する。
 通常の再送はbase IDで判定し、GCS RawとのID差分で取り込み漏れを補修する。専用のops台帳はない。
-parserの変更時は対象prefixを明示して`pdp loader --source owntracks --prefix ... --reprocess`を実行する。
+parserの変更時は対象prefixを明示して`pdp loader --prefix ... --reprocess`を実行する。
 個々のparser適用履歴は保存しない。位置の時系列はbaseを直接参照する。

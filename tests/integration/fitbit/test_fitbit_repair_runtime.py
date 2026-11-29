@@ -1,5 +1,4 @@
 import json
-import logging
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -40,15 +39,7 @@ def manual_env(monkeypatch, tmp_path):
     monkeypatch.setenv("PDP_FITBIT_PROCESSING_PAUSED", "false")
     monkeypatch.setattr(runtime, "_warehouse", factory)
     monkeypatch.setattr(runtime, "_acquisition_runner", lambda: runner)
-    logger = logging.getLogger("personal_data_platform.sources.fitbit")
-    previous = (logger.level, logger.propagate, logger.handlers[:])
     yield SimpleNamespace(runner=runner, api=api, warehouse=factory)
-    for handler in logger.handlers[:]:
-        if handler not in previous[2]:
-            logger.removeHandler(handler)
-            handler.close()
-    logger.setLevel(previous[0])
-    logger.propagate = previous[1]
 
 
 def test_manual_retry_records_first_unfinished_day_and_preserves_committed_data(
@@ -146,10 +137,6 @@ def test_manual_busy_does_not_release_competing_owner(manual_env):
 
 
 def test_daily_repair_fetches_all_types_using_shared_warehouse_and_owner(tmp_path, monkeypatch):
-    logger = logging.getLogger("personal_data_platform.sources.fitbit")
-    monkeypatch.setattr(logger, "handlers", [])
-    monkeypatch.setattr(logger, "level", logger.level)
-    monkeypatch.setattr(logger, "propagate", logger.propagate)
     now = datetime(2026, 10, 12, 12, tzinfo=UTC)
     runner, api, factory = direct_setup(tmp_path, states=(None,))
     runner.clock = lambda: now

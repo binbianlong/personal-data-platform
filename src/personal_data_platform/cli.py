@@ -3,15 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import logging
 import sys
 from collections.abc import Callable, Sequence
-from typing import TypedDict
 
+from personal_data_platform.logging_config import configure_logging
 
-class _LoaderOptions(TypedDict, total=False):
-    prefix: str
-    reprocess: bool
-    all_streams: bool
+LOGGER = logging.getLogger(__name__)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -34,17 +32,23 @@ def build_parser() -> argparse.ArgumentParser:
     configure_iphone(commands.add_parser("iphone-screen-time", help="collect iPhone Screen Time"))
     configure_mac(commands.add_parser("mac-screen-time", help="collect Mac Screen Time"))
 
-    loader = commands.add_parser("loader", help="load saved Raw into MotherDuck")
-    loader.add_argument("--prefix", help="canonical Raw key prefix to load")
+    # Only OwnTracks keeps replayable Raw: Screen Time uses its local pending queue and
+    # Fitbit is re-acquired with `pdp fitbit sync`.
+    loader = commands.add_parser("loader", help="load saved OwnTracks Raw into MotherDuck")
+    loader.add_argument("--prefix", help="canonical OwnTracks Raw key prefix to load")
     loader.add_argument(
         "--reprocess",
         action="store_true",
         help="explicitly replay selected OwnTracks Raw even when base IDs exist",
     )
     dbt = commands.add_parser("dbt", help="apply analytics models")
+    dbt.add_argument("--source", dest="source_id", help="registered data source")
+    dbt.add_argument("--stream", help="registered stream within the selected source")
     commands.add_parser("reconciliation", help="run all daily ingestion, repair and audit stages")
     commands.add_parser("preflight", help="validate cloud runtime connectivity")
-    rebuild = commands.add_parser("rebuild", help="rebuild a scratch MotherDuck database")
+    rebuild = commands.add_parser(
+        "rebuild", help="rebuild saved OwnTracks Raw into a scratch MotherDuck database"
+    )
     rebuild_mode = rebuild.add_mutually_exclusive_group(required=True)
     rebuild_mode.add_argument("--dry-run", action="store_true")
     rebuild_mode.add_argument("--target-db")
@@ -53,15 +57,6 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="acknowledge that only currently retained Raw can be rebuilt",
     )
-    for command in (loader, dbt, rebuild):
-        command.add_argument("--source", dest="source_id", help="registered data source")
-        command.add_argument("--stream", help="registered stream within the selected source")
-    for command in (loader, rebuild):
-        command.add_argument(
-            "--all-streams",
-            action="store_true",
-            help="process every registered stream for --source",
-        )
     return parser
 
 
@@ -69,8 +64,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Dispatch a concrete command and convert runtime failures to a non-zero exit."""
     args = build_parser().parse_args(argv)
     try:
+        configure_logging()
         return _dispatch(args)
     except Exception as error:
+        # The JSON log keeps the type and code location; stderr keeps the readable message.
+        LOGGER.error("pdp %s failed", args.command, exc_info=error)
         _print_error(error)
         return 1
 
@@ -116,16 +114,7 @@ def _dispatch(args: argparse.Namespace) -> int:
     if args.command == "loader":
         from personal_data_platform.loader.job import run_loader_from_env
 
-        options: _LoaderOptions = {}
-        if args.prefix is not None:
-            options["prefix"] = args.prefix
-        if args.reprocess:
-            options["reprocess"] = True
-        if args.all_streams:
-            options["all_streams"] = True
-        return _run_job(
-            run_loader_from_env, source_id=args.source_id, stream=args.stream, **options
-        )
+        return _run_job(run_loader_from_env, prefix=args.prefix, reprocess=args.reprocess)
 
     if args.command == "dbt":
         from personal_data_platform.dbt_runner import run_dbt_from_env
@@ -147,9 +136,6 @@ def _dispatch(args: argparse.Namespace) -> int:
             dry_run=args.dry_run,
             target_db=args.target_db,
             allow_partial_history=args.allow_partial_history,
-            source_id=args.source_id,
-            stream=args.stream,
-            **({"all_streams": True} if args.all_streams else {}),
         )
     raise RuntimeError(f"unsupported command: {args.command}")
 

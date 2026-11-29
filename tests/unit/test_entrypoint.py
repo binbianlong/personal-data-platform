@@ -1,3 +1,4 @@
+import json
 import sqlite3
 import sys
 import types
@@ -16,7 +17,36 @@ def test_runtime_exception_returns_nonzero(monkeypatch, capsys) -> None:
     monkeypatch.setattr(cli, "_dispatch", fail)
 
     assert main(["loader"]) == 1
-    assert "synthetic failure" in capsys.readouterr().err
+    assert "error: synthetic failure" in capsys.readouterr().err
+
+
+def test_runtime_exception_log_keeps_location_without_message(monkeypatch, capsys) -> None:
+    def fail(_args):
+        try:
+            raise KeyError("secret-value")
+        except KeyError as error:
+            raise RuntimeError("wrapped secret-value") from error
+
+    monkeypatch.setattr(cli, "_dispatch", fail)
+
+    assert main(["loader"]) == 1
+    lines = capsys.readouterr().err.splitlines()
+    entry = json.loads(lines[0])
+    assert (entry["severity"], entry["message"]) == ("ERROR", "pdp loader failed")
+    assert "secret-value" not in entry["exception"]
+    assert "KeyError" in entry["exception"] and entry["exception"].endswith("RuntimeError")
+    assert "in fail" in entry["exception"]
+    assert lines[1:] == ["error: wrapped secret-value"]
+
+
+def test_invalid_log_level_fails_before_running_the_job(monkeypatch, capsys) -> None:
+    monkeypatch.setenv("LOG_LEVEL", "bad-level")
+    monkeypatch.setattr(cli, "_dispatch", lambda _args: pytest.fail("job must not start"))
+
+    assert main(["reconciliation"]) == 1
+    lines = capsys.readouterr().err.splitlines()
+    assert json.loads(lines[0])["exception"].endswith("ValueError")
+    assert lines[1:] == ["error: LOG_LEVEL must be a standard logging level"]
 
 
 def test_collection_exception_group_prints_stream_and_nested_cause(monkeypatch, capsys) -> None:
@@ -61,8 +91,8 @@ def test_loader_command_lazily_calls_job(monkeypatch) -> None:
     calls = []
     fake_module = types.ModuleType("personal_data_platform.loader.job")
 
-    def run_loader_from_env(*, source_id=None, stream=None) -> int:
-        assert (source_id, stream) == (None, None)
+    def run_loader_from_env(*, prefix=None, reprocess=False) -> int:
+        assert (prefix, reprocess) == (None, False)
         calls.append("loader")
         return 0
 
@@ -73,35 +103,14 @@ def test_loader_command_lazily_calls_job(monkeypatch) -> None:
     assert calls == ["loader"]
 
 
+@pytest.mark.parametrize("command", [["loader"], ["rebuild", "--dry-run"]])
 @pytest.mark.parametrize(
-    ("command", "module_name", "function_name", "extra"),
-    [
-        ("loader", "personal_data_platform.loader.job", "run_loader_from_env", []),
-        (
-            "rebuild",
-            "personal_data_platform.recovery.rebuild",
-            "run_rebuild_from_env",
-            ["--dry-run"],
-        ),
-    ],
+    "args", [["--source", "owntracks"], ["--stream", "location"], ["--all-streams"]]
 )
-def test_all_streams_flag_reaches_runtime_job(
-    monkeypatch, command, module_name, function_name, extra
-) -> None:
-    calls = []
-    fake_module = types.ModuleType(module_name)
-
-    def run_job(**kwargs):
-        calls.append(kwargs)
-        return 0
-
-    setattr(fake_module, function_name, run_job)
-    monkeypatch.setitem(sys.modules, module_name, fake_module)
-
-    assert main([command, *extra, "--source", "iphone_screen_time", "--all-streams"]) == 0
-    assert calls[0]["all_streams"] is True
-    assert calls[0]["source_id"] == "iphone_screen_time"
-    assert calls[0]["stream"] is None
+def test_owntracks_raw_commands_reject_source_scope_options(command, args) -> None:
+    with pytest.raises(SystemExit) as error:
+        cli.build_parser().parse_args([*command, *args])
+    assert error.value.code == 2
 
 
 def test_dbt_command_lazily_calls_job(monkeypatch) -> None:
@@ -170,10 +179,7 @@ def test_rebuild_passes_selected_mode(monkeypatch) -> None:
         dry_run: bool,
         target_db: str | None,
         allow_partial_history: bool,
-        source_id=None,
-        stream=None,
     ) -> int:
-        assert (source_id, stream) == (None, None)
         calls.append((dry_run, target_db, allow_partial_history))
         return 0
 
@@ -187,45 +193,25 @@ def test_rebuild_passes_selected_mode(monkeypatch) -> None:
     assert calls[-1] == (False, "scratch", True)
 
 
-@pytest.mark.parametrize(
-    ("command", "module_name", "function_name", "mode"),
-    [
-        ("loader", "personal_data_platform.loader.job", "run_loader_from_env", []),
-        (
-            "rebuild",
-            "personal_data_platform.recovery.rebuild",
-            "run_rebuild_from_env",
-            ["--dry-run"],
-        ),
-        ("dbt", "personal_data_platform.dbt_runner", "run_dbt_from_env", []),
-    ],
-)
-def test_cli_passes_explicit_source_and_stream(
-    monkeypatch, command, module_name, function_name, mode
-):
+def test_dbt_passes_explicit_source_and_stream(monkeypatch):
     calls = []
-    fake = types.ModuleType(module_name)
+    fake = types.ModuleType("personal_data_platform.dbt_runner")
 
     def run_job(**kwargs):
         calls.append(kwargs)
         return 0
 
-    setattr(fake, function_name, run_job)
-    monkeypatch.setitem(sys.modules, module_name, fake)
-    assert main([command, *mode, "--source", "synthetic", "--stream", "daily"]) == 0
-    assert calls[0]["source_id"] == "synthetic"
-    assert calls[0]["stream"] == "daily"
+    fake.run_dbt_from_env = run_job
+    monkeypatch.setitem(sys.modules, "personal_data_platform.dbt_runner", fake)
+    assert main(["dbt", "--source", "synthetic", "--stream", "daily"]) == 0
+    assert calls == [{"source_id": "synthetic", "stream": "daily"}]
 
 
 def test_unknown_source_is_rejected_before_cloud_access(monkeypatch, capsys):
-    from personal_data_platform.sources.iphone_screen_time.adapter import (
-        IPhoneScreenTimeSource as ScreenTimeSource,
-    )
+    from personal_data_platform import dbt_runner
 
-    monkeypatch.setattr(
-        ScreenTimeSource, "repository_from_env", lambda self: pytest.fail("cloud accessed")
-    )
-    assert main(["loader", "--source", "unknown"]) == 1
+    monkeypatch.setattr(dbt_runner, "open_warehouse", lambda *a: pytest.fail("cloud accessed"))
+    assert main(["dbt", "--source", "unknown"]) == 1
     assert "unsupported source" in capsys.readouterr().err
 
 
@@ -235,7 +221,5 @@ def test_loader_explicit_reprocess_keeps_selected_raw_prefix(monkeypatch):
     fake_module.run_loader_from_env = lambda **kwargs: calls.append(kwargs) or 0
     monkeypatch.setitem(sys.modules, "personal_data_platform.loader.job", fake_module)
     prefix = "raw/owntracks/v1/" + "a" * 64 + "/location/2026/10/"
-    assert main(["loader", "--source", "owntracks", "--prefix", prefix, "--reprocess"]) == 0
-    assert calls == [
-        {"source_id": "owntracks", "stream": None, "prefix": prefix, "reprocess": True}
-    ]
+    assert main(["loader", "--prefix", prefix, "--reprocess"]) == 0
+    assert calls == [{"prefix": prefix, "reprocess": True}]

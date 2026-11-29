@@ -5,6 +5,7 @@
 - GCS bucketはUniform Bucket-Level AccessとPublic Access Preventionを有効にし、Google管理鍵で暗号化する。
 - Raw object key、GCS metadata、ログに、端末identifierやBundle IDなどの直接値を含めない。
 - ログへ出してよい識別情報は疑似化key、object hash、件数、error codeに限定する。
+  例外は型とコード位置だけをJSONログの`exception`へ残し、例外メッセージは出さない。
 - GCS Rawの通常削除権限をCollector、Loader、Reconciliationへ与えない。
 - MacのSQLiteとKeychainは現在userの権限で保持し、SQLiteのACK後に確定済みpendingファイルを整理する。未確定bytesは保持する。
 - productionと別のRawを使うtestはGCS bucketとMotherDuck databaseを分離し、権限も共有しない。

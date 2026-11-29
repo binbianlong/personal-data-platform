@@ -7,11 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from personal_data_platform.loader.job import (
-    run_loader,
-    run_loader_all,
-    run_loader_objects,
-)
+from personal_data_platform.loader.job import run_loader, run_loader_objects
 from personal_data_platform.sources.registry import get_source
 from personal_data_platform.storage.motherduck import Warehouse, WarehouseConfig, connect
 from tests.integration.owntracks.test_location_point import Store
@@ -64,43 +60,6 @@ def test_scheduled_loader_writes_while_fitbit_holds_the_lease():
         summary = run_loader(store, warehouse, source=get_source("owntracks"))
         assert summary.succeeded == len(store.reads) == 1
         assert warehouse.query_value("SELECT owner_id FROM ops.job_lock") == "other"
-
-
-def test_all_streams_loader_stops_on_unknown_commit():
-    store = Store()
-    store.add()
-    source = get_source("owntracks")
-    with closing(Warehouse(connect(WarehouseConfig(":memory:")))) as warehouse:
-        warehouse.migrate()
-        calls = []
-        connection = warehouse.connection
-
-        class LostCommit:
-            def execute(self, sql, *args):
-                result = connection.execute(sql, *args)
-                if (
-                    sql == "COMMIT"
-                    and connection.execute("SELECT count(*) FROM base.location_point").fetchone()[0]
-                ):
-                    raise OSError("response lost")
-                return result
-
-            def __getattr__(self, name):
-                return getattr(connection, name)
-
-        warehouse.connection = LostCommit()
-
-        def repository_factory(source):
-            calls.append(source.source_id)
-            return store
-
-        outcome = run_loader_all(
-            [source, source], warehouse=warehouse, repository_factory=repository_factory
-        )
-        assert not outcome.ok and not warehouse.connection_usable
-        assert calls == ["owntracks"]
-        assert len(warehouse.location_point_ids()) == 1
-        assert warehouse.query_value("SELECT count(*) FROM ops.job_lock") == 0
 
 
 def test_warehouse_deadline_interrupts_a_blocking_query():

@@ -23,22 +23,22 @@ from personal_data_platform.storage.motherduck import Warehouse, WarehouseConfig
 
 
 def test_unlimited_gcs_rebuild_uses_read_only_adc_and_restores_environment(tmp_path, monkeypatch):
-    from personal_data_platform.recovery import rebuild
     from personal_data_platform.sources.owntracks.adapter import OwnTracksSource
 
-    path = tmp_path / "read-only-adc.json"
+    path = _configure_rebuild_adc(tmp_path, monkeypatch).resolve()
     monkeypatch.setenv("GOOGLE_APPLICATION_CREDENTIALS", "previous-adc")
-    monkeypatch.setattr(
-        rebuild.RebuildADCConfig, "from_env", lambda: SimpleNamespace(credentials_path=path)
-    )
+
+    prefixes = []
 
     class EmptyRepository:
         def list_raw(self, prefix):
             assert os.environ["GOOGLE_APPLICATION_CREDENTIALS"] == str(path)
+            prefixes.append(prefix)
             return []
 
     monkeypatch.setattr(OwnTracksSource, "repository_from_env", lambda _: EmptyRepository())
-    assert run_rebuild_from_env(dry_run=True, target_db=None, source_id="owntracks") == 0
+    assert run_rebuild_from_env(dry_run=True, target_db=None) == 0
+    assert prefixes == list(OwnTracksSource.raw_prefixes)
     assert os.environ["GOOGLE_APPLICATION_CREDENTIALS"] == "previous-adc"
 
 
@@ -52,7 +52,7 @@ def _raw(
         observed_at=observed_at,
         sha256="c" * 64,
     )
-    return get_source().parse_raw_key(
+    return get_source("iphone_screen_time").parse_raw_key(
         identity.object_key, storage_created_at=created_at, storage_generation=generation
     )
 
@@ -88,7 +88,7 @@ def test_rebuild_inventory_is_order_independent() -> None:
         _raw("two", "b", first, first + timedelta(hours=2)),
     ]
 
-    inventory = rebuild_inventory(observations)
+    inventory = rebuild_inventory(observations, source=get_source("iphone_screen_time"))
 
     assert inventory["raw_object_count"] == 3
     assert inventory["device_count"] == 2
@@ -132,32 +132,6 @@ def test_rebuild_ignores_tables_in_other_attached_databases() -> None:
             require_empty_rebuild_target(warehouse)
     finally:
         warehouse.close()
-
-
-def test_rebuild_dry_run_uses_canonical_raw_prefix(tmp_path, monkeypatch) -> None:
-    prefixes = []
-    _configure_rebuild_adc(tmp_path, monkeypatch)
-    monkeypatch.setenv("GOOGLE_APPLICATION_CREDENTIALS", "ambient-collector-adc.json")
-
-    class Repository:
-        def list_raw(self, prefix):
-            prefixes.append(prefix)
-            return []
-
-    monkeypatch.setenv("GCS_RAW_PREFIX", "test/not-screen-time/")
-
-    def repository_from_env(**_):
-        assert os.environ["GOOGLE_APPLICATION_CREDENTIALS"] == "ambient-collector-adc.json"
-        return Repository()
-
-    monkeypatch.setattr(
-        "personal_data_platform.sources.iphone_screen_time.storage.LocalRepository.from_env",
-        repository_from_env,
-    )
-
-    assert run_rebuild_from_env(dry_run=True, target_db=None) == 0
-    assert prefixes == ["raw/iphone_screen_time/v2/"]
-    assert os.environ["GOOGLE_APPLICATION_CREDENTIALS"] == "ambient-collector-adc.json"
 
 
 @pytest.mark.parametrize("dbt_fails", [False, True])

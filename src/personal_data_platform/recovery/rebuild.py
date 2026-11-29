@@ -5,13 +5,12 @@ from __future__ import annotations
 import json
 import os
 import re
-from collections.abc import Iterable, Sequence
-from contextlib import AbstractContextManager, nullcontext
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from personal_data_platform.config import RebuildADCConfig, temporary_environment
 from personal_data_platform.dbt_runner import run_dbt
-from personal_data_platform.loader.job import run_loader, run_loader_all
+from personal_data_platform.loader.job import run_loader
 from personal_data_platform.raw.models import RawObject
 from personal_data_platform.sources.contracts import (
     RawRepository,
@@ -21,7 +20,7 @@ from personal_data_platform.sources.contracts import (
     validate_observations,
     validate_runtime_policy,
 )
-from personal_data_platform.sources.registry import get_source, get_sources
+from personal_data_platform.sources.registry import get_source
 from personal_data_platform.storage.factory import WarehouseConfig, open_warehouse
 from personal_data_platform.storage.warehouse import Warehouse
 
@@ -45,7 +44,7 @@ class _SnapshotRawRepository:
 def rebuild_inventory(
     observations: Iterable[RawObject], *, source: SourceAdapter | None = None
 ) -> dict[str, object]:
-    source = source or get_source()
+    source = source or get_source("owntracks")
     materialized = validate_observations(source, observations)
     creation_times = sorted(value.storage_created_at for value in materialized)
     return {
@@ -102,7 +101,7 @@ def run_rebuild(
     if not allow_partial_history:
         raise ValueError("--allow-partial-history is required for a retention-limited rebuild")
     validate_rebuild_target(target_db, production_db)
-    source = source or get_source()
+    source = source or get_source("owntracks")
     _require_raw_rebuild_source(source)
     prefixes = selected_prefixes(source, prefix)
     snapshot = tuple(
@@ -131,90 +130,22 @@ def run_rebuild(
     return 0
 
 
-def run_rebuild_all(
-    inventories: Sequence[tuple[SourceAdapter, RawRepository, tuple[RawObject, ...]]],
-    *,
-    target_db: str,
-    token: str,
-    production_db: str | None,
-    allow_partial_history: bool = False,
-) -> int:
-    """Replay all selected streams into one empty scratch database and build shared views."""
-    if not allow_partial_history:
-        raise ValueError("--allow-partial-history is required for a retention-limited rebuild")
-    validate_rebuild_target(target_db, production_db)
-    if not inventories:
-        raise ValueError("rebuild requires at least one stream")
-    snapshots: dict[tuple[str, str], _SnapshotRawRepository] = {}
-    selectors = {source.dbt_selector for source, _, _ in inventories}
-    if len(selectors) != 1:
-        raise ValueError("all streams must share one dbt selector")
-    for source, repository, observations in inventories:
-        _require_raw_rebuild_source(source)
-        validated = tuple(validate_observations(source, observations))
-        snapshots[(source.source_id, source.stream)] = _SnapshotRawRepository(repository, validated)
-    config = WarehouseConfig(database=target_db, token=token)
-    warehouse = open_warehouse(config)
-    try:
-        require_empty_rebuild_target(warehouse)
-        warehouse.migrate()
-        summary = run_loader_all(
-            (source for source, _, _ in inventories),
-            warehouse=warehouse,
-            repository_factory=lambda source: snapshots[(source.source_id, source.stream)],
-        )
-    finally:
-        warehouse.close()
-    if not summary.ok:
-        return 1
-    run_dbt(target="prod", selector=next(iter(selectors)), config=config)
-    return 0
-
-
 def run_rebuild_from_env(
-    *,
-    dry_run: bool,
-    target_db: str | None,
-    allow_partial_history: bool = False,
-    source_id: str | None = None,
-    stream: str | None = None,
-    all_streams: bool = False,
+    *, dry_run: bool, target_db: str | None, allow_partial_history: bool = False
 ) -> int:
-
+    """Inventory retained OwnTracks Raw, then optionally replay it into a scratch database."""
     if not dry_run:
         if target_db is None:
             raise ValueError("--target-db is required unless --dry-run is used")
         if not allow_partial_history:
             raise ValueError("--allow-partial-history is required when --target-db is used")
-    sources = (
-        get_sources(source_id, stream, all_streams=True)
-        if all_streams
-        else (get_source(source_id=source_id, stream=stream),)
-    )
-    for source in sources:
-        validate_runtime_policy(source)
-        if not dry_run:
-            _require_raw_rebuild_source(source)
-    credentials: AbstractContextManager[None] = nullcontext()
-    if sources[0].raw_storage == "gcs":
-        adc = RebuildADCConfig.from_env()
-        credentials = temporary_environment(
-            {"GOOGLE_APPLICATION_CREDENTIALS": str(adc.credentials_path)}
-        )
-    with credentials:
-        inventories = tuple(
-            (source, repository, tuple(list_source_raw(repository, source)))
-            for source in sources
-            for repository in (source.repository_from_env(),)
-        )
-        summaries = [
-            rebuild_inventory(observations, source=source)
-            for source, _, observations in inventories
-        ]
-        if all_streams:
-            print(json.dumps({"source_id": source_id, "streams": summaries}, sort_keys=True))
-        else:
-            print(json.dumps(summaries[0], sort_keys=True))
+    source = get_source("owntracks")
+    validate_runtime_policy(source)
+    adc = RebuildADCConfig.from_env()
+    with temporary_environment({"GOOGLE_APPLICATION_CREDENTIALS": str(adc.credentials_path)}):
+        repository = source.repository_from_env()
+        observations = tuple(list_source_raw(repository, source))
+        print(json.dumps(rebuild_inventory(observations, source=source), sort_keys=True))
         if dry_run:
             return 0
         if target_db is None:  # guarded before the repository read; retained for type safety
@@ -225,15 +156,6 @@ def run_rebuild_from_env(
         production_db = os.environ.get("MOTHERDUCK_DATABASE")
         if not production_db:
             raise ValueError("MOTHERDUCK_DATABASE is required to protect the production target")
-        if all_streams:
-            return run_rebuild_all(
-                inventories,
-                target_db=target_db,
-                token=token,
-                production_db=production_db,
-                allow_partial_history=True,
-            )
-        source, repository, observations = inventories[0]
         return run_rebuild(
             repository,
             target_db=target_db,

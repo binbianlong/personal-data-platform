@@ -5,10 +5,9 @@ from __future__ import annotations
 import gzip
 import hashlib
 import logging
-import os
 import time
 import zlib
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Iterable, Mapping
 
 from personal_data_platform.raw.models import RawObject
 from personal_data_platform.sources.contracts import (
@@ -18,7 +17,7 @@ from personal_data_platform.sources.contracts import (
     validate_observations,
     validate_runtime_policy,
 )
-from personal_data_platform.sources.registry import get_source, get_sources
+from personal_data_platform.sources.registry import get_source
 from personal_data_platform.storage.factory import open_warehouse
 from personal_data_platform.storage.warehouse import Warehouse, WarehouseConnectionError
 
@@ -52,8 +51,8 @@ def run_loader(
     reprocess: bool = False,
     _deadline: float | None = None,
 ) -> LoadSummary:
-    """Load pending observations for one source and stream across supported schemas."""
-    source = source or get_source()
+    """Load pending OwnTracks observations across supported schemas."""
+    source = source or get_source("owntracks")
     refs = list_source_raw(repository, source, prefix)
     return run_loader_objects(
         repository,
@@ -134,80 +133,25 @@ def run_loader_objects(
         timer.join()
 
 
-def run_loader_all(
-    sources: Iterable[SourceAdapter],
-    *,
-    warehouse: Warehouse,
-    repository_factory: Callable[[SourceAdapter], RawRepository],
-) -> LoadSummary:
-    """Attempt every registered stream while the connection remains usable."""
-    totals = LoadSummary(discovered=0, skipped=0, succeeded=0, failed=0, records=0)
-    for source in sources:
-        try:
-            summary = run_loader(repository_factory(source), warehouse, source=source)
-        except Exception:
-            LOGGER.exception("failed to load source=%s stream=%s", source.source_id, source.stream)
-            totals = LoadSummary(
-                discovered=totals.discovered,
-                skipped=totals.skipped,
-                succeeded=totals.succeeded,
-                failed=totals.failed + 1,
-                records=totals.records,
-            )
-            if not warehouse.connection_usable:
-                break
-            continue
-        totals = LoadSummary(
-            discovered=totals.discovered + summary.discovered,
-            skipped=totals.skipped + summary.skipped,
-            succeeded=totals.succeeded + summary.succeeded,
-            failed=totals.failed + summary.failed,
-            records=totals.records + summary.records,
-        )
-    return totals
-
-
-def run_loader_from_env(
-    *,
-    source_id: str | None = None,
-    stream: str | None = None,
-    all_streams: bool = False,
-    prefix: str | None = None,
-    reprocess: bool = False,
-) -> int:
-    """Runtime entrypoint used by a source-scoped Cloud Run loader job."""
-    logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"))
-    sources = (
-        get_sources(source_id, stream, all_streams=True)
-        if all_streams
-        else (get_source(source_id, stream),)
-    )
-    for source in sources:
-        validate_runtime_policy(source)
-    if all_streams and (prefix is not None or reprocess):
-        raise ValueError("prefix/reprocess requires a single source stream")
+def run_loader_from_env(*, prefix: str | None = None, reprocess: bool = False) -> int:
+    """Runtime entrypoint for an explicit OwnTracks Raw load or reprocess."""
+    source = get_source("owntracks")
+    validate_runtime_policy(source)
     warehouse = open_warehouse()
     try:
         warehouse.migrate()
-        if all_streams:
-            summary = run_loader_all(
-                sources,
-                warehouse=warehouse,
-                repository_factory=lambda source: source.repository_from_env(),
-            )
-        else:
-            summary = run_loader(
-                sources[0].repository_from_env(),
-                warehouse,
-                source=sources[0],
-                prefix=prefix,
-                reprocess=reprocess,
-            )
+        summary = run_loader(
+            source.repository_from_env(),
+            warehouse,
+            source=source,
+            prefix=prefix,
+            reprocess=reprocess,
+        )
         LOGGER.info(
-            "loader complete source=%s streams=%s discovered=%d skipped=%d "
+            "loader complete source=%s stream=%s discovered=%d skipped=%d "
             "succeeded=%d failed=%d records=%d",
-            sources[0].source_id,
-            ",".join(source.stream for source in sources),
+            source.source_id,
+            source.stream,
             summary.discovered,
             summary.skipped,
             summary.succeeded,

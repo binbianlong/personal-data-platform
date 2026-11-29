@@ -14,7 +14,6 @@ _SOURCE_FACTORIES: dict[tuple[str, str], Callable[[], SourceAdapter]] = {
     ("iphone_screen_time", "app-in-focus"): IPhoneScreenTimeSource,
     ("mac_screen_time", "app-usage"): MacScreenTimeSource,
 }
-_DEFAULT_SOURCE = ("iphone_screen_time", "app-in-focus")
 
 
 def source_ids() -> tuple[str, ...]:
@@ -22,14 +21,8 @@ def source_ids() -> tuple[str, ...]:
     return tuple(sorted({source_id for source_id, _ in _SOURCE_FACTORIES}))
 
 
-def get_source(source_id: str | None = None, stream: str | None = None) -> SourceAdapter:
+def get_source(source_id: str, stream: str | None = None) -> SourceAdapter:
     """Resolve one execution scope, requiring a stream when a source has several."""
-    if source_id is None:
-        if stream is not None:
-            raise ValueError("stream requires source_id")
-        return _SOURCE_FACTORIES[_DEFAULT_SOURCE]()
-    if source_id == "fitbit":
-        raise ValueError("Fitbit has no saved Raw; use pdp fitbit sync --from ... --to ...")
     candidates = {key: factory for key, factory in _SOURCE_FACTORIES.items() if key[0] == source_id}
     if not candidates:
         raise ValueError(f"unsupported source: {source_id}")
@@ -43,26 +36,10 @@ def get_source(source_id: str | None = None, stream: str | None = None) -> Sourc
     return factory()
 
 
-def get_sources(
-    source_id: str | None = None, stream: str | None = None, *, all_streams: bool = False
-) -> tuple[SourceAdapter, ...]:
-    """Resolve one stream or an explicit source-wide execution scope."""
-    if not all_streams:
-        return (get_source(source_id, stream),)
-    if source_id is None:
-        raise ValueError("--all-streams requires source_id")
-    if stream is not None:
-        raise ValueError("--all-streams cannot be combined with --stream")
-    if source_id == "fitbit":
-        raise ValueError("Fitbit has no saved Raw; use pdp fitbit sync --from ... --to ...")
-    keys = sorted(key for key in _SOURCE_FACTORIES if key[0] == source_id)
-    if not keys:
-        raise ValueError(f"unsupported source: {source_id}")
-    return tuple(_SOURCE_FACTORIES[key]() for key in keys)
-
-
 def get_dbt_selector(source_id: str | None, stream: str | None) -> str:
     """API-only sources do not participate in the Raw adapter registry."""
+    if source_id is None:
+        raise ValueError("--stream requires --source")
     if source_id == "fitbit":
         if stream not in (None, "health"):
             raise ValueError(f"unsupported stream for source 'fitbit': {stream}")

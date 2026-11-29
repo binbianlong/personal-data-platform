@@ -16,7 +16,6 @@ from zoneinfo import ZoneInfo
 import uvicorn
 
 from personal_data_platform.config import secret_config
-from personal_data_platform.logging_config import configure_logging
 from personal_data_platform.storage.factory import open_warehouse
 from personal_data_platform.storage.warehouse import Warehouse
 
@@ -69,7 +68,6 @@ def run_worker_from_env() -> int:
     from .batch import NotificationDrainer
     from .notifications import ENDPOINT
 
-    configure_logging("personal_data_platform.sources.fitbit")
     runner = _acquisition_runner()
     subscription = required("PDP_FITBIT_PUBSUB_SUBSCRIPTION")
     subscriber = pubsub_v1.SubscriberClient(client_options={"api_endpoint": ENDPOINT})
@@ -94,7 +92,6 @@ def run_worker_from_env() -> int:
 def run_serve_from_env() -> int:
     from .notifications import PubSubNotifications
 
-    configure_logging("personal_data_platform.sources.fitbit")
     config = secret_config("PDP_FITBIT_WEBHOOK_CONFIG", ("authorization", "health_user_id"))
     app = create_pubsub_app(
         authenticator=GoogleHealthAuthenticator(
@@ -150,7 +147,6 @@ def run_sync_from_env(
     *, start: datetime, end: datetime, data_types: tuple[str, ...] = DATA_TYPES
 ) -> int:
     """Acquire an explicit range; progress lives in committed ranges and coverage."""
-    configure_logging("personal_data_platform.sources.fitbit")
     if start.tzinfo is None or end.tzinfo is None or start >= end or not data_types:
         raise ValueError("sync needs an increasing timezone-aware range and data types")
     warehouse = _warehouse()
@@ -179,7 +175,6 @@ def run_daily_repair(
     """Verify the latest two completed Tokyo days; older gaps need explicit sync."""
     from .acquisition import AcquisitionSummary
 
-    configure_logging("personal_data_platform.sources.fitbit")
     if now.tzinfo is None:
         raise ValueError("daily repair time must be timezone-aware")
     if enabled("PDP_FITBIT_PROCESSING_PAUSED"):

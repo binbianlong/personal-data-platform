@@ -18,8 +18,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from personal_data_platform.logging_config import configure_logging
-
 LOGGER = logging.getLogger(__name__)
 
 
@@ -173,7 +171,6 @@ def network_run(workload: str) -> Iterator[NetworkProfile | None]:
         _ACTIVE.reset(token)
         profile.finish()
         try:
-            configure_logging(__name__)
             LOGGER.info(
                 "container network profile",
                 extra={"event": "network_profile", "summary": profile.summary()},

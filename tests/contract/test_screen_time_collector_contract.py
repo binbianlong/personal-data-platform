@@ -37,7 +37,7 @@ def _collector(tmp_path):
     remote = tmp_path / "remote" / "phone"
     remote.mkdir(parents=True)
     state = CollectorState(tmp_path / "collector.db", source_id="iphone_screen_time")
-    repo = LocalRepository(state=state, source=get_source())
+    repo = LocalRepository(state=state, source=get_source("iphone_screen_time"))
     collector = ScreenTimeCollector(
         source=BiomeScreenTimeSource(sync_db_path=sync, remote_dir=remote.parent),
         state=state,

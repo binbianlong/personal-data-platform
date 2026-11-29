@@ -17,6 +17,7 @@ from types import SimpleNamespace
 import uvicorn
 import duckdb
 from google.cloud import pubsub_v1
+from personal_data_platform.cli import main
 from personal_data_platform.sources.fitbit import api, runtime, service
 from personal_data_platform.sources.fitbit.acquisition import AcquisitionSummary
 from personal_data_platform.storage.motherduck import Warehouse
@@ -31,19 +32,31 @@ runtime.create_pubsub_app = lambda **kwargs: object()
 runtime.uvicorn.run = lambda app, **kwargs: uvicorn.Config(app, **kwargs)
 command = sys.argv[1]
 if command == "serve":
-    runtime.run_serve_from_env()
+    status = main(["fitbit", "serve"])
 elif command == "sync":
     runtime._warehouse = lambda: Warehouse(duckdb.connect())
     runtime._acquisition_runner = lambda: SimpleNamespace(
         run_windows=lambda *args, **kwargs: AcquisitionSummary(completed_scopes=1)
     )
     now = datetime(2026, 9, 28, tzinfo=UTC)
-    runtime.run_sync_from_env(start=now, end=now + timedelta(days=1), data_types=("steps",))
+    status = main(
+        [
+            "fitbit",
+            "sync",
+            "--from",
+            now.isoformat(),
+            "--to",
+            (now + timedelta(days=1)).isoformat(),
+            "--data-type",
+            "steps",
+        ]
+    )
 else:
     runtime._acquisition_runner = lambda: object()
     runtime.create_worker_app = lambda **kwargs: object()
     pubsub_v1.SubscriberClient = lambda **kwargs: SimpleNamespace(close=lambda: None)
-    runtime.run_worker_from_env()
+    status = main(["fitbit", "serve-worker"])
+assert status == 0, status
 api.LOGGER.info("api probe")
 service.LOGGER.info("acquisition probe")
 runtime.LOGGER.error("failure probe\nsecond line")
