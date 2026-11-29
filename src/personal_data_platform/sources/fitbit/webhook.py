@@ -21,6 +21,7 @@ from .models import (
     Notification,
     Window,
     date_cursor,
+    minute_envelope,
     object_dict,
     parse_time,
     string,
@@ -229,15 +230,11 @@ def _window(
             physical_end = _physical_timestamp(string(fields["endTime"]))
             if physical_start >= physical_end:
                 raise ValueError("physical interval must have a positive range")
-            if bounded_minutes:
-                lower = physical_start[0].replace(second=0, microsecond=0)
-                upper = physical_end[0].replace(second=0, microsecond=0)
-                if physical_end[0] > upper or physical_end[1]:
-                    upper += timedelta(minutes=1)
-            else:
-                lower = physical_start[0]
-                upper = physical_end[0] + timedelta(microseconds=bool(physical_end[1]))
-            physical = lower, upper
+            # Validate at nanosecond precision, then query whole UTC minutes.
+            physical = minute_envelope(
+                physical_start[0],
+                physical_end[0] + timedelta(microseconds=bool(physical_end[1])),
+            )
         else:
             physical = (
                 parse_time(string(fields["startTime"])),

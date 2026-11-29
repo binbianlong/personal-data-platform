@@ -76,6 +76,19 @@ def date_cursor(value: date) -> datetime:
     return datetime.combine(value, time(), UTC)
 
 
+def minute_envelope(start: datetime, end: datetime) -> tuple[datetime, datetime]:
+    """Round a UTC range outward to whole minutes.
+
+    Google Health returns every one-minute bucket that overlaps a physical-time
+    filter, so a range that starts mid-minute must include that whole minute.
+    """
+    lower = start.replace(second=0, microsecond=0)
+    upper = end.replace(second=0, microsecond=0)
+    if upper < end:
+        upper += timedelta(minutes=1)
+    return lower, upper
+
+
 @dataclass(frozen=True, slots=True)
 class Window:
     data_type: str
@@ -306,6 +319,12 @@ class Notification:
             window.data_type != "steps" for window in self.windows
         ):
             raise ValueError("bounded steps require steps windows")
+        if self.acquisition_mode == "bounded_steps" and any(
+            minute_envelope(window.start, window.end) != (window.start, window.end)
+            for window in self.windows
+            if window.time_basis == "utc"
+        ):
+            raise ValueError("bounded steps require minute-aligned UTC windows")
         if self.acquisition_mode != "bounded_steps" and any(
             window.time_basis != "utc" for window in self.windows
         ):

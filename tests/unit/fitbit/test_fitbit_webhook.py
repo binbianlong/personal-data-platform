@@ -370,16 +370,27 @@ def test_bounded_heart_rate_split_keeps_unfinished_minute_across_tokyo_midnight(
     ]
 
 
-def test_steps_partial_notification_keeps_exact_microsecond_envelope():
+@pytest.mark.parametrize(
+    "start,end,expected_start,expected_end",
+    [
+        ("00:00:00.000000001Z", "00:00:00.000000002Z", "00:00:00", "00:01:00"),
+        ("10:21:07.216888Z", "10:23:07.216888Z", "10:21:00", "10:24:00"),
+        ("10:21:00Z", "10:23:00Z", "10:21:00", "10:23:00"),
+    ],
+)
+def test_steps_partial_notification_rounds_outward_to_utc_minutes(
+    start, end, expected_start, expected_end
+):
+    # Google Health returns the whole one-minute bucket containing a mid-minute start.
     payload = notification("steps")
     payload["data"]["intervals"][0]["physicalTimeInterval"] = {
-        "startTime": "2026-10-01T00:00:00.000000001Z",
-        "endTime": "2026-10-01T00:00:00.000000002Z",
+        "startTime": "2026-10-01T" + start,
+        "endTime": "2026-10-01T" + end,
     }
     result = authenticate(payload)
     assert result.group_modes == ("bounded_steps",)
     assert result.windows == (
-        Window("steps", time("2026-10-01T00:00:00"), time("2026-10-01T00:00:00.000001")),
+        Window("steps", time("2026-10-01T" + expected_start), time("2026-10-01T" + expected_end)),
     )
 
 

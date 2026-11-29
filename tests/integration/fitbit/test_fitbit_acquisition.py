@@ -212,6 +212,7 @@ def test_direct_write_failure_rolls_back_and_retry_refetches(tmp_path, monkeypat
     assert entries[0].status == "failed"
     assert entries[0].summary["fetched_rows"] == 1
     assert entries[0].summary["submitted_rows"] is None
+    assert entries[0].summary["reason"] is None
     with closing(factory()) as warehouse:
         assert warehouse.query_value("SELECT steps FROM base.steps_interval") == 10
     monkeypatch.setattr(FitbitBatch, "write_snapshot", original)
@@ -313,6 +314,23 @@ def test_mismatched_api_snapshot_is_not_logged_as_a_complete_acquisition(tmp_pat
     assert entries[0].status == "failed"
     assert entries[0].summary["fetched_rows"] is None
     assert entries[0].summary["acquired_start"] is None
+
+
+def test_google_health_failure_logs_its_fixed_reason(tmp_path, caplog):
+    from personal_data_platform.sources.fitbit.api import InvalidResponseError
+
+    runner, api, factory = direct_setup(tmp_path)
+    caplog.set_level("INFO", logger="personal_data_platform.sources.fitbit")
+
+    def invalid(window, *, subject_key):
+        raise InvalidResponseError("Google Health point is outside query range")
+
+    api.fetch_snapshot = invalid
+    assert run_range(runner, factory).failed_scopes == 1
+    entries = [r for r in caplog.records if getattr(r, "event", None) == "fitbit_acquisition"]
+    assert [r.status for r in entries] == ["failed"]
+    assert entries[0].summary["error_type"] == "InvalidResponseError"
+    assert entries[0].summary["reason"] == "Google Health point is outside query range"
 
 
 def test_schema_two_steps_acquires_only_the_notified_provider_date(tmp_path):

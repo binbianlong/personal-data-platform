@@ -272,20 +272,10 @@ def test_receiver_bounds_notifications_and_only_coalesces_steps(kind, future, mo
         count = 2 if kind == "heart-rate" else 1
         assert len(publisher.published) == count
         assert len({n.notification_id for n in publisher.published}) == count
-        if kind == "heart-rate":
-            expected = Window(
-                kind, NOW.replace(day=26, hour=14), NOW.replace(day=26, hour=14, minute=2)
-            )
-            assert all(n.windows == (expected,) for n in publisher.published)
-        else:
-            assert [n.windows[0] for n in publisher.published] == [
-                Window(
-                    kind,
-                    NOW.replace(day=26, hour=14, second=20 + index),
-                    NOW.replace(day=26, hour=14, minute=1, microsecond=1),
-                )
-                for index in range(1)
-            ]
+        expected = Window(
+            kind, NOW.replace(day=26, hour=14), NOW.replace(day=26, hour=14, minute=2)
+        )
+        assert all(n.windows == (expected,) for n in publisher.published)
         mode = "bounded_minutes" if kind == "heart-rate" else "bounded_steps"
         assert all(n.acquisition_mode == mode for n in publisher.published)
         received = [
