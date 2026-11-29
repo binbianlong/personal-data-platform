@@ -118,7 +118,9 @@ def _identity(observed_at: datetime, marker: str = "a") -> ScreenTimeRawIdentity
 
 def test_put_compressed_raw_is_create_only_and_marks_precompressed_gzip() -> None:
     client = FakeGCSClient()
-    repository = GCSRawRepository(client=client, bucket="synthetic-bucket", source=get_source())
+    repository = GCSRawRepository(
+        client=client, bucket="synthetic-bucket", source=get_source("iphone_screen_time")
+    )
     raw_bytes = b"synthetic-segb"
     identity = ScreenTimeRawIdentity(
         device_key="1" * 64,
@@ -146,7 +148,9 @@ def test_put_compressed_raw_is_create_only_and_marks_precompressed_gzip() -> Non
 
 def test_put_raw_object_uses_upload_generation_without_get_or_list():
     client = FakeGCSClient()
-    repository = GCSRawRepository(client=client, bucket="synthetic-bucket", source=get_source())
+    repository = GCSRawRepository(
+        client=client, bucket="synthetic-bucket", source=get_source("iphone_screen_time")
+    )
     raw = b"synthetic-segb"
     identity = ScreenTimeRawIdentity(
         device_key="1" * 64,
@@ -164,7 +168,9 @@ def test_put_raw_object_uses_upload_generation_without_get_or_list():
 
 def test_create_precondition_failure_is_the_only_idempotent_existing_result() -> None:
     client = FakeGCSClient()
-    repository = GCSRawRepository(client=client, bucket="synthetic-bucket", source=get_source())
+    repository = GCSRawRepository(
+        client=client, bucket="synthetic-bucket", source=get_source("iphone_screen_time")
+    )
     key = _identity(datetime(2026, 8, 27, tzinfo=UTC)).object_key
     client.bucket_ref.upload_error = PreconditionFailed("already exists")
 
@@ -180,7 +186,9 @@ def test_get_raw_disables_gcs_content_transcoding() -> None:
     compressed = gzip.compress(b"synthetic-segb", mtime=0)
     identity = _identity(datetime(2026, 8, 27, tzinfo=UTC))
     client.bucket_ref.objects[identity.object_key] = compressed
-    repository = GCSRawRepository(client=client, bucket="synthetic-bucket", source=get_source())
+    repository = GCSRawRepository(
+        client=client, bucket="synthetic-bucket", source=get_source("iphone_screen_time")
+    )
 
     downloaded = repository.get_raw(identity.object_key, generation=7)
 
@@ -208,7 +216,9 @@ def test_list_raw_follows_pages_ignores_other_objects_and_sorts_replay_order() -
         ],
         [_ListedBlob(earlier.object_key, earlier_created)],
     ]
-    repository = GCSRawRepository(client=client, bucket="synthetic-bucket", source=get_source())
+    repository = GCSRawRepository(
+        client=client, bucket="synthetic-bucket", source=get_source("iphone_screen_time")
+    )
 
     observations = repository.list_raw()
 
@@ -224,7 +234,9 @@ def test_list_raw_rejects_missing_gcs_creation_time() -> None:
     client = FakeGCSClient()
     identity = _identity(datetime(2026, 8, 27, tzinfo=UTC))
     client.list_pages = [[_ListedBlob(identity.object_key, None)]]
-    repository = GCSRawRepository(client=client, bucket="synthetic-bucket", source=get_source())
+    repository = GCSRawRepository(
+        client=client, bucket="synthetic-bucket", source=get_source("iphone_screen_time")
+    )
 
     with pytest.raises(RuntimeError, match="time_created"):
         repository.list_raw()
@@ -240,7 +252,9 @@ def test_list_raw_rejects_noncanonical_segment_objects() -> None:
             )
         ]
     ]
-    repository = GCSRawRepository(client=client, bucket="synthetic-bucket", source=get_source())
+    repository = GCSRawRepository(
+        client=client, bucket="synthetic-bucket", source=get_source("iphone_screen_time")
+    )
 
     with pytest.raises(RuntimeError, match="noncanonical"):
         repository.list_raw()
@@ -252,7 +266,9 @@ def test_list_raw_rejects_missing_gcs_generation() -> None:
     client.list_pages = [
         [_ListedBlob(identity.object_key, datetime(2026, 8, 27, tzinfo=UTC), None)]
     ]
-    repository = GCSRawRepository(client=client, bucket="synthetic-bucket", source=get_source())
+    repository = GCSRawRepository(
+        client=client, bucket="synthetic-bucket", source=get_source("iphone_screen_time")
+    )
 
     with pytest.raises(RuntimeError, match="generation"):
         repository.list_raw()
@@ -265,7 +281,9 @@ def test_gcs_lists_only_the_selected_source_prefix() -> None:
     selected = _identity(datetime(2026, 8, 27, tzinfo=UTC))
     other = replace(selected, source_id="mac_screen_time", stream="app-usage")
     client.list_pages = [[_ListedBlob(other.object_key, other.observed_at)]]
-    repository = GCSRawRepository(client=client, bucket="synthetic-bucket", source=get_source())
+    repository = GCSRawRepository(
+        client=client, bucket="synthetic-bucket", source=get_source("iphone_screen_time")
+    )
     assert repository.list_raw() == []
 
 
@@ -277,7 +295,9 @@ def test_gcs_rejects_unregistered_stream_and_unknown_schema() -> None:
     for key in source_keys:
         client = FakeGCSClient()
         client.list_pages = [[_ListedBlob(key, identity.observed_at)]]
-        repository = GCSRawRepository(client=client, bucket="synthetic-bucket", source=get_source())
+        repository = GCSRawRepository(
+            client=client, bucket="synthetic-bucket", source=get_source("iphone_screen_time")
+        )
         with pytest.raises(RuntimeError, match="noncanonical"):
             repository.list_raw()
 
@@ -294,7 +314,9 @@ def test_raw_codec_rejects_unknown_schema() -> None:
 
 def test_gcs_rejects_foreign_listing_prefix_before_cloud_access() -> None:
     client = FakeGCSClient()
-    repository = GCSRawRepository(client=client, bucket="synthetic-bucket", source=get_source())
+    repository = GCSRawRepository(
+        client=client, bucket="synthetic-bucket", source=get_source("iphone_screen_time")
+    )
     with pytest.raises(ValueError, match="selected source namespace"):
         repository.list_raw("raw/another_source/v1/")
     assert client.list_calls == []

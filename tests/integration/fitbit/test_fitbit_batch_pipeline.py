@@ -15,10 +15,9 @@ def test_network_profile_keeps_commit_ack_and_separates_api_queue_and_db(
     import json
 
     from personal_data_platform import network_diagnostics as net
+    from personal_data_platform.logging_config import configure_logging
 
-    monkeypatch.setattr(net.LOGGER, "handlers", [])
-    monkeypatch.setattr(net.LOGGER, "level", net.LOGGER.level)
-    monkeypatch.setattr(net.LOGGER, "propagate", net.LOGGER.propagate)
+    configure_logging()
     sent = [0]
     monkeypatch.setenv("PDP_NETWORK_DIAGNOSTICS", "true")
     monkeypatch.setattr(net, "read_counters", lambda: net.Counters(sent[0], 0, ("eth0",)))
@@ -277,7 +276,7 @@ def test_drain_endpoint_returns_safe_json_without_reading_request_body(tmp_path)
     assert client.post("/notifications/fitbit/drain").status_code == 503
 
 
-def test_warehouse_close_failure_still_records_batch_summary(tmp_path, caplog):
+def test_warehouse_close_failure_still_records_batch_summary(tmp_path, caplog, production_log_text):
     runner, _, factory = direct_setup(tmp_path, states=(None,))
 
     def failing_close_factory():
@@ -296,7 +295,9 @@ def test_warehouse_close_failure_still_records_batch_summary(tmp_path, caplog):
     result = drainer(runner, Subscriber([[raw_message("a")]])).run()
     assert not result.ok and result.acked == 1
     assert len([r for r in caplog.records if getattr(r, "event", None) == "fitbit_batch"]) == 1
-    assert "private cleanup text" not in caplog.text
+    logs = production_log_text()
+    assert "private cleanup text" not in logs
+    assert "RuntimeError" in logs
 
 
 def test_one_hundred_independent_units_share_lifecycle_and_preserve_each_commit(tmp_path):

@@ -1,14 +1,4 @@
-import logging
-
 import pytest
-
-
-@pytest.fixture(autouse=True)
-def isolated_runtime_logger(monkeypatch):
-    logger = logging.getLogger("personal_data_platform.sources.fitbit")
-    monkeypatch.setattr(logger, "handlers", [])
-    monkeypatch.setattr(logger, "level", logger.level)
-    monkeypatch.setattr(logger, "propagate", logger.propagate)
 
 
 def test_pubsub_receiver_uses_only_webhook_config(monkeypatch):

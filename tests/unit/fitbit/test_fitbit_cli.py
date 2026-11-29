@@ -8,20 +8,6 @@ def test_sync_requires_explicit_range():
         main(["fitbit", "sync"])
 
 
-@pytest.mark.parametrize(
-    "command",
-    [
-        ["loader", "--source", "fitbit"],
-        ["rebuild", "--source", "fitbit", "--dry-run"],
-        ["rebuild", "--source", "fitbit", "--all-streams", "--dry-run"],
-    ],
-)
-def test_fitbit_raw_commands_redirect_to_api_sync(command, capsys, monkeypatch):
-    monkeypatch.delenv("GCS_BUCKET", raising=False)
-    assert main(command) == 1
-    assert "fitbit sync" in capsys.readouterr().err
-
-
 def test_sync_preserves_narrow_physical_bounds(monkeypatch):
     from datetime import datetime
 

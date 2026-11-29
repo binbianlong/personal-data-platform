@@ -94,8 +94,8 @@ def create_receiver_app(*, config: OwnTracksConfig, repository: RawWriter) -> Fa
             return Response(status_code=413)
         except ValueError:
             return Response(status_code=400)
-        except Exception as error:
-            LOGGER.error("OwnTracks Raw save failed (%s)", type(error).__name__)
+        except Exception:
+            LOGGER.exception("OwnTracks Raw save failed")
             return Response(status_code=503)
 
     return app
@@ -147,8 +147,8 @@ def create_worker_app(
         try:
             ok = await run_in_threadpool(processor.process, raw)
             return Response(status_code=204 if ok else 503)
-        except Exception as error:
-            LOGGER.error("OwnTracks ingestion failed (%s)", type(error).__name__)
+        except Exception:
+            LOGGER.exception("OwnTracks ingestion failed")
             return Response(status_code=503)
 
     return app

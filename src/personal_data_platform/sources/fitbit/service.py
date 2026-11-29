@@ -180,6 +180,7 @@ def create_pubsub_app(
                 except Exception as error:
                     LOGGER.error(
                         "fitbit notification publish result unknown",
+                        exc_info=error,
                         extra={
                             "event": "fitbit_notification_publish",
                             "status": "unknown",
@@ -201,8 +202,8 @@ def create_pubsub_app(
         except PayloadError:
             LOGGER.warning("fitbit webhook payload rejected; manual range sync may be required")
             return Response(status_code=400)
-        except Exception as error:
-            LOGGER.error("fitbit webhook publish failed: %s", type(error).__name__)
+        except Exception:
+            LOGGER.exception("fitbit webhook publish failed")
             return Response(status_code=503)
 
     return app

@@ -318,20 +318,17 @@ class NotificationDrainer:
                                 retry=None,
                                 timeout=min(2.0, remaining_ack),
                             )
-                    except Exception as error:
+                    except Exception:
                         summary.failed += 1
                         outcomes.update((ack_id, "failed") for ack_id in ready)
-                        LOGGER.error(
-                            "fitbit batch acknowledgment unknown error_type=%s",
-                            type(error).__name__,
-                        )
+                        LOGGER.exception("fitbit batch acknowledgment unknown")
                     else:
                         acked.update(ready)
                         acknowledged_at.update((ack_id, self.runner.clock()) for ack_id in ready)
                         summary.acked += len(ready)
-        except Exception as error:
+        except Exception:
             summary.failed += 1
-            LOGGER.error("fitbit batch failed error_type=%s", type(error).__name__)
+            LOGGER.exception("fitbit batch failed")
         finally:
             if timer is not None:
                 timer.cancel()
@@ -340,19 +337,15 @@ class NotificationDrainer:
                 try:
                     if acquired and warehouse.connection_usable:
                         warehouse.release_fitbit_lease(owner)
-                except Exception as error:
+                except Exception:
                     summary.failed += 1
-                    LOGGER.error(
-                        "fitbit batch lease cleanup failed error_type=%s", type(error).__name__
-                    )
+                    LOGGER.exception("fitbit batch lease cleanup failed")
                 finally:
                     try:
                         warehouse.close()
-                    except Exception as error:
+                    except Exception:
                         summary.failed += 1
-                        LOGGER.error(
-                            "fitbit batch close failed error_type=%s", type(error).__name__
-                        )
+                        LOGGER.exception("fitbit batch close failed")
             finished = self.runner.clock()
             for message in messages:
                 notice = message.notification

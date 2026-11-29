@@ -131,12 +131,12 @@ gcloud logging read 'resource.type="cloud_run_job"' --project=<project-id> \
 OwnTracksは保存済みGCS Rawを専用read-only ADCで読み、空のscratch DBへ再生できる。
 
 ```bash
-pdp rebuild --source owntracks --dry-run
-pdp rebuild --source owntracks --target-db <scratch-db> --allow-partial-history
+pdp rebuild --dry-run
+pdp rebuild --target-db <scratch-db> --allow-partial-history
 ```
 
 本番と同名・既存データのあるtargetへの再生は拒否する。固定したgenerationのRawを使い、検証後に参照先を切り替える。
-parserの修正は`pdp loader --source owntracks --prefix raw/owntracks/v1/... --reprocess`で明示する。
+parserの修正は`pdp loader --prefix raw/owntracks/v1/... --reprocess`で明示する。
 
 FitbitのRawはこの基盤の外の別の場所で保持し、rebuildの入力にはしない。scratch DBへ`pdp fitbit sync --from ... --to ...`でAPI取得し直し、dbtとbaseの値を検証する。
 Screen Timeのpendingファイルは送信後に削除するため、全履歴を再構築する入力ではない。

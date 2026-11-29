@@ -125,7 +125,9 @@ def test_receiver_rejects_other_device_without_saving():
     assert not store.objects
 
 
-def test_storage_failure_is_retriable_and_logs_no_credentials_or_location(caplog):
+def test_storage_failure_is_retriable_and_logs_no_credentials_or_location(
+    caplog, production_log_text
+):
     class BrokenStore:
         def put_compressed_raw(self, key, compressed):
             raise RuntimeError("private-password 35.0 139.0")
@@ -135,8 +137,10 @@ def test_storage_failure_is_retriable_and_logs_no_credentials_or_location(caplog
             "/webhooks/owntracks", json=LOCATION, auth=("user", "private-password")
         )
     assert response.status_code == 503
-    assert "private-password" not in caplog.text
-    assert "139.0" not in caplog.text
+    logs = production_log_text()
+    assert "private-password" not in logs
+    assert "139.0" not in logs
+    assert "RuntimeError" in logs and "put_compressed_raw" in logs
 
 
 def test_worker_commits_before_ack_and_redelivery_has_one_row(tmp_path):

@@ -12,7 +12,6 @@ from datetime import UTC, datetime, timedelta
 
 from personal_data_platform import profile_steps
 from personal_data_platform.loader.deadline import interrupt_after
-from personal_data_platform.logging_config import configure_logging
 from personal_data_platform.sources.contracts import validate_runtime_policy
 from personal_data_platform.sources.registry import get_source
 from personal_data_platform.storage.factory import WarehouseConfig, open_warehouse
@@ -88,7 +87,6 @@ def _run_daily() -> int:
         )
 
     try:
-        configure_logging("personal_data_platform.daily")
         event("running")
         urls = daily_heartbeat_urls()
         sources = (get_source("iphone_screen_time"), get_source("mac_screen_time"))

@@ -6,13 +6,6 @@ import pytest
 from personal_data_platform import network_diagnostics as net
 
 
-@pytest.fixture(autouse=True)
-def isolated_diagnostic_logger(monkeypatch):
-    monkeypatch.setattr(net.LOGGER, "handlers", [])
-    monkeypatch.setattr(net.LOGGER, "level", net.LOGGER.level)
-    monkeypatch.setattr(net.LOGGER, "propagate", net.LOGGER.propagate)
-
-
 class Counter:
     def __init__(self):
         self.sent = 100

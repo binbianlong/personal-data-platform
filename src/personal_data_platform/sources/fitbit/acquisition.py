@@ -401,10 +401,9 @@ class AcquisitionRunner:
                     reason=str(error) if isinstance(error, HealthError) else None,
                     acquisition_mode=acquisition_mode,
                 )
-                LOGGER.error(
-                    "fitbit scope failed data_type=%s error_type=%s; use manual range sync if persistent",
+                LOGGER.exception(
+                    "fitbit scope failed data_type=%s; use manual range sync if persistent",
                     window.data_type,
-                    type(error).__name__,
                 )
         first = min(incomplete, key=lambda w: (w.start, w.data_type)) if incomplete else None
         return AcquisitionSummary(

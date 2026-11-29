@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from personal_data_platform.daily import job
+from personal_data_platform.logging_config import configure_logging
 from personal_data_platform.sources.registry import get_source
 from personal_data_platform.storage.motherduck import Warehouse, WarehouseConfig, connect
 from personal_data_platform.storage.warehouse import WarehouseConnectionError
@@ -15,7 +16,6 @@ from personal_data_platform.storage.warehouse import WarehouseConnectionError
 @pytest.mark.parametrize(
     "failure",
     [
-        "logging",
         "urls",
         "policy",
         "config",
@@ -42,8 +42,7 @@ from personal_data_platform.storage.warehouse import WarehouseConnectionError
 def test_daily_terminal_event_includes_all_available_outcomes(monkeypatch, capfd, failure):
     from personal_data_platform.sources.fitbit import runtime
 
-    logger = logging.getLogger("personal_data_platform.daily")
-    monkeypatch.setattr(logger, "handlers", [])
+    configure_logging()
     monkeypatch.setenv("MOTHERDUCK_DATABASE", "test")
     monkeypatch.setenv("PDP_PROFILE_BUCKET", "profile")
     monkeypatch.setenv("PDP_HEARTBEAT_CONFIG", '{"daily":"https://example.test/daily"}')
@@ -105,8 +104,6 @@ def test_daily_terminal_event_includes_all_available_outcomes(monkeypatch, capfd
 
     monkeypatch.setattr(job.profile_steps, "publish", publish_steps)
 
-    if failure == "logging":
-        monkeypatch.setenv("LOG_LEVEL", "bad-level")
     if failure == "close":
         monkeypatch.setattr(warehouse, "close", broken)
     if failure == "urls":
@@ -138,15 +135,11 @@ def test_daily_terminal_event_includes_all_available_outcomes(monkeypatch, capfd
         assert result == int(failure not in {"none", "busy"})
         entries = [json.loads(line) for line in capfd.readouterr().err.splitlines()]
         events = [entry for entry in entries if entry.get("event") == "reconciliation"]
-        assert [entry["status"] for entry in events] == (
-            ["failed"]
-            if failure == "logging"
-            else [
-                "running",
-                "succeeded" if failure == "none" else "deferred" if failure == "busy" else "failed",
-            ]
-        )
-        assert events[0]["severity"] == ("ERROR" if failure == "logging" else "INFO")
+        assert [entry["status"] for entry in events] == [
+            "running",
+            "succeeded" if failure == "none" else "deferred" if failure == "busy" else "failed",
+        ]
+        assert events[0]["severity"] == "INFO"
         assert events[-1]["severity"] == ("INFO" if failure in {"none", "busy"} else "ERROR")
         summary = events[-1]["summary"]
         assert "dbt" not in summary
