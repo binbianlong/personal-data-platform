@@ -18,7 +18,7 @@ from personal_data_platform.storage.warehouse import (
     WarehouseLeaseError,
 )
 
-from .api import HealthClient
+from .api import HealthClient, HealthError
 from .models import (
     DATE_TYPES,
     AcquisitionMode,
@@ -397,6 +397,8 @@ class AcquisitionRunner:
                     attempt_id=attempt_id,
                     acquisition=acquisition,
                     error=error,
+                    # Google Health errors carry only fixed text, never response content.
+                    reason=str(error) if isinstance(error, HealthError) else None,
                     acquisition_mode=acquisition_mode,
                 )
                 LOGGER.error(

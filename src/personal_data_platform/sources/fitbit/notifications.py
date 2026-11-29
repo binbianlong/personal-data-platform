@@ -15,6 +15,7 @@ from .models import (
     Notification,
     TimeBasis,
     Window,
+    minute_envelope,
     object_dict,
     parse_time,
     string,
@@ -44,26 +45,35 @@ def decode_notification(payload: bytes) -> Notification:
     windows = data["windows"]
     if not isinstance(windows, list) or len(windows) != 1:
         raise ValueError("invalid notification windows")
-    notification = Notification(
+    decoded = tuple(
+        Window(
+            string(row["data_type"]),
+            parse_time(string(row["start"])),
+            parse_time(string(row["end"])),
+            time_basis=cast(TimeBasis, string(row.get("time_basis", "utc")))
+            if version == 2
+            else "utc",
+        )
+        for row in (object_dict(value) for value in windows)
+    )
+    if decoded[0].end - decoded[0].start > timedelta(days=1):
+        raise ValueError("notification exceeds one day")
+    if mode == "bounded_steps":
+        # Messages published before steps were minute-aligned stay queued for up
+        # to the retention period; align them so their retries can complete.
+        decoded = tuple(
+            Window(window.data_type, *minute_envelope(window.start, window.end))
+            if window.time_basis == "utc"
+            else window
+            for window in decoded
+        )
+    return Notification(
         string(data["notification_id"]),
         string(data["subject_key"]),
-        tuple(
-            Window(
-                string(row["data_type"]),
-                parse_time(string(row["start"])),
-                parse_time(string(row["end"])),
-                time_basis=cast(TimeBasis, string(row.get("time_basis", "utc")))
-                if version == 2
-                else "utc",
-            )
-            for row in (object_dict(value) for value in windows)
-        ),
+        decoded,
         parse_time(string(data["received_at"])),
         acquisition_mode=mode,
     )
-    if notification.windows[0].end - notification.windows[0].start > timedelta(days=1):
-        raise ValueError("notification exceeds one day")
-    return notification
 
 
 class PubSubNotifications:

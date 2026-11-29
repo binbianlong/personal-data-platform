@@ -50,6 +50,7 @@ jsonPayload.summary.notification_id="<id>"
 `requested_start/end`と`acquired_start/end`は要求範囲と検証済み取得範囲を表す。
 `bounded_minutes`と`bounded_steps`の成功時は両範囲が一致する。
 心拍の未完了分は`reason="notified_utc_minute_incomplete"`で確認する。
+Google Healthの応答による失敗は`error_type`に加え、`reason`にコード内の固定文言を残す（応答本文は含めない）。
 歩数の`time_basis="civil"`の範囲は日付cursorであり、実際のUTC時刻を意味しない。
 
 `fetched_rows`は正規化後の行数で、心拍は分集計、睡眠は親と子の合計となる。

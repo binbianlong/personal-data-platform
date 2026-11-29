@@ -167,6 +167,47 @@ def test_schema_two_rejects_invalid_steps_basis(kind, basis, start):
         decode_notification(json.dumps(payload).encode())
 
 
+def test_schema_two_aligns_queued_sub_minute_steps_window():
+    from personal_data_platform.sources.fitbit.notifications import decode_notification
+
+    # Published before steps windows were minute-aligned; still retried from the queue.
+    payload = {
+        "schema_version": 2,
+        "notification_id": "queued-before-alignment",
+        "subject_key": "self",
+        "received_at": "2026-11-29T10:30:00Z",
+        "acquisition_mode": "bounded_steps",
+        "windows": [
+            {
+                "data_type": "steps",
+                "start": "2026-11-29T10:21:07.216888+00:00",
+                "end": "2026-11-29T10:23:07.216888+00:00",
+                "time_basis": "utc",
+            }
+        ],
+    }
+    notice = decode_notification(json.dumps(payload).encode())
+    assert notice.windows == (
+        Window(
+            "steps",
+            datetime(2026, 11, 29, 10, 21, tzinfo=UTC),
+            datetime(2026, 11, 29, 10, 24, tzinfo=UTC),
+        ),
+    )
+
+
+def test_bounded_steps_notification_rejects_sub_minute_utc_window():
+    at = datetime(2026, 10, 1, tzinfo=UTC)
+    with pytest.raises(ValueError, match="minute-aligned"):
+        Notification(
+            "unaligned",
+            "self",
+            (Window("steps", at + timedelta(seconds=7), at + timedelta(minutes=2)),),
+            at + timedelta(hours=1),
+            acquisition_mode="bounded_steps",
+        )
+
+
 def test_schema_one_window_shape_remains_unchanged():
     publisher = Publisher()
     transport(publisher).publish(notification())
