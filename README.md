@@ -1,10 +1,33 @@
 # Personal Data Platform
 
-**分散した生活データを集め、ChatGPTで横断分析する個人データ基盤。**
+**Fitbitの健康データ、iPhone・Macのアプリ利用時間、位置情報を自動で集め、ChatGPTに日本語で質問するだけで横断分析できる個人データ基盤です。**
 
-- **収集** Fitbitの睡眠・歩数・心拍、iPhone／Macのアプリ利用、OwnTracksの位置情報
-- **分析例** 「先週の睡眠時間・歩数・iPhoneの利用時間を、起床日ごとに表にして。」
-- **主な技術** Python 3.13、FastAPI、DuckDB、MotherDuck、dbt、Google Cloud、Terraform、GitHub Actions
+個人で長く使い続けるため、低コスト・低保守・データの整合性・障害からの復旧しやすさを優先して設計しました。
+
+- **できること**: 4つのデータソースを自動で収集・統合し、日本時間の日付にそろえた分析用ビューをChatGPTやSQLから参照
+- **構成の考え方**: 費用と保守の手間を抑えるため常駐サーバーを持たず（Cloud Runは最小0台）、受信と保存をPub/Subで分離し、集計ロジックはdbtのビューに集約
+- **改善と検証**: 16分かかった取り込みを1行ずつのINSERTから一括INSERTに変更、DB内の運用テーブルを12個から2個に削減、障害時の再送・補修を合成データのテストで確認
+
+## 分析例
+
+> 「先週の睡眠時間・歩数・iPhoneの利用時間を、起床日ごとに表にして」
+
+ChatGPTはMotherDuck公式のMCPで読み取り専用に接続し、dbtで用意した日次ビューを結合して答えます。
+
+- 睡眠は終了時刻の日本時間の日付（起床日）に、0時をまたぐ歩数は時間で按分して各日に割り当てる
+- 欠測は0で埋めずNULLのまま残し、「記録なし」と「0歩」を区別する
+
+```sql
+-- 期間の絞り込みは省略
+SELECT s.sleep_date AS wake_date,
+       s.sleep_minutes,
+       st.steps,
+       p.total_seconds / 60 AS iphone_minutes
+FROM marts.daily_sleep AS s
+LEFT JOIN marts.daily_steps AS st ON st.activity_date = s.sleep_date
+LEFT JOIN marts.daily_iphone_screen_time_total AS p ON p.activity_date = s.sleep_date
+ORDER BY wake_date;
+```
 
 ## 全体構成
 
@@ -12,6 +35,28 @@
   <source media="(prefers-color-scheme: dark)" srcset="docs/platform/architecture-dark.png">
   <img src="docs/platform/architecture.png" alt="MacでのScreen Time収集と、Google CloudでのFitbit・OwnTracks取り込み。Cloud Schedulerが定期処理を起動し、MotherDuckに保存してSQLやChatGPTで分析する。">
 </picture>
+
+| データソース | 取り込み方 | 生データと復旧 |
+| --- | --- | --- |
+| Fitbit（睡眠・歩数・心拍など16種類） | 更新通知をPub/Subにため、30分ごとにまとめてAPIから取得 | 基盤では保存せず、APIから期間を指定して再取得 |
+| OwnTracks（位置情報） | 受信した記録をCloud Storageに保存し、保存完了の通知で取り込み | Cloud Storageに無期限で保存し、そこから再取り込み |
+| iPhone・MacのScreen Time | Mac上の2つの収集プロセスが30分ごとにDBへ直接書き込み | DBへの保存が確定するまでMacに残し、未送信分を再送 |
+
+- **Cloud Run**: HTTPでの受信と取り込みはサービス、日次の照合・補修はジョブに分離。サービスは最小0台で、待機中のインスタンス費用がかからない
+- **Cloud Scheduler**: Fitbitの取り込み（30分ごと）と日次ジョブ（毎日4:10 JST）を起動
+- **MotherDuck**: 基礎テーブル18個の上に、dbtで分析用ビュー8個を定義。分析用アカウントには読み取り専用で共有
+
+## 技術スタック
+
+| 領域 | 技術 |
+| --- | --- |
+| 言語・API | Python 3.13、FastAPI |
+| 収集・実行 | Cloud Run、Cloud Scheduler、Pub/Sub、Cloud Storage、macOSのlaunchd・SQLite |
+| 保存・変換 | MotherDuck（DuckDB）、dbt |
+| 分析 | ChatGPT、MotherDuck公式MCP |
+| インフラ・CI/CD | Terraform、GitHub Actions、Workload Identity Federation、Docker |
+| 監視 | Cloud Monitoring、Cloud Logging、Healthchecks.io |
+| 開発 | uv、just、pytest、ruff、mypy、Renovate |
 
 ## 設計判断
 
