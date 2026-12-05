@@ -27,16 +27,6 @@
 | 生データの保存を**ソースごとに決める** | Cloud Storage・Cloudflare R2・Macでの一律保存 | 容量だけでなく取得料金・操作回数・データの発生場所で比較し、APIで再取得できるデータは保存しない | 復旧手順がソースごとに異なり、Screen Timeは送信済みの分を再生できない |
 | dbtの定義を**デプロイ時だけ適用** | 日次ジョブで毎日実行 | ビューは参照時に最新データを読むため、定義が変わったときだけ作り直せばよい | 切り戻し時はビュー定義の再適用を手動で行う |
 
-## 再送と復旧
-
-**DBで保存が確定してから、配信や送信待ちを完了扱いにします。**
-
-| 取得元 | 復旧方法 |
-| --- | --- |
-| iPhone／Mac Screen Time | Macから直接保存。送信状態はSQLiteに保持し、未確定のファイルを再送。 |
-| OwnTracks | Cloud Storageの位置ログから再取り込み。端末と内容から作るIDで二重登録を防止。 |
-| Fitbit | Google Health APIで対象期間を再取得。期限付きロック内で、完全に取得できた範囲を更新。 |
-
 ## 改善の経緯
 
 運用しながら、遅い処理を直し、不要になった構成や処理を削ってきました。
@@ -52,25 +42,58 @@
 
 Screen Timeの2つの数値は計測条件が異なるため、倍率では比較していません。
 
-## 運用構成
+## データの整合性と復旧
+
+| 想定した障害 | 対策 |
+| --- | --- |
+| Webhookの取りこぼし | 日次ジョブがキューとは独立に照合。Fitbitは直近2日を再取得し、OwnTracksはCloud StorageとDBを突き合わせる |
+| 通知の重複・再配信 | 端末と内容から決まるIDでのUPSERTや、取得範囲ごとの置き換えで、何度保存しても結果が変わらないようにする（冪等） |
+| DBの確定応答の消失 | 接続を捨てて後続を止め、同じ内容を再送する。冪等なので二重に登録されない |
+| 並行処理による上書き | Fitbitは期限付きロックの所有者と期限を条件に書き込み、古い取得結果を反映しない |
+| APIの途中失敗 | 完全に取得できた範囲だけを置き換え、失敗時は既存のデータを消さない |
+
+- DBへの保存が**確定してから**、Pub/SubのACKやMacの送信済み記録を更新する
+- 監視（気づく）と補修（直す）を分ける。警報やHealthchecksで異常に気づき、ログで原因を確かめてから再実行・再取得・再送する
+
+## 運用
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/platform/operations-dark.png">
   <img src="docs/platform/operations.png" alt="クラウドとMacのリリース手順、異常の検知、ログの確認、再実行・再取得・再送による復旧。">
 </picture>
 
-## ローカルで確認
+- **デプロイ**: GitHub ActionsがWorkload Identity Federationで鍵ファイルなしにGoogle Cloudへ接続し、Terraformでイメージのdigestを指定して反映
+- **構成管理**: Google Cloud・MotherDuckの共有設定・GitHubのマージ条件をTerraformで管理
+- **権限の分離**: 外部に公開する受信サービスにはDBの認証情報を渡さない
+- **共通CLI**: Mac・Cloud Run・開発環境で同じ`pdp`コマンドを使う（例: `pdp fitbit sync --from … --to …`で期間を指定して再取得）
+- **依存関係**: `uv.lock`で固定してRenovateで更新し、開発コマンドは`just`に集約
 
-前提はPython 3.13以降、uv、just。macOSでは `brew install uv just`。
+## 検証
 
-テストは合成データとローカルのDuckDBを使います。
+PRごとにCIでlint・型検査・テスト・コンテナの起動確認・Terraformの検証を実行します。テストは合成データとローカルのDuckDBで動き、本番の個人データや認証情報を使いません。
+
+| 確かめていること | テストでの結果 |
+| --- | --- |
+| Fitbitの重複通知2件 | API取得・DB接続を各1回にまとめ、DBの確定後に2件ともACK |
+| Screen Timeの2,001行 | INSERT 1回で保存（1行ずつの書き込みはテストで禁止） |
+| DBの確定応答が途切れた後の再送 | 送信待ちファイルを残し、再送しても1件のまま |
+| 日本時間0時をまたぐ歩数 | 時間の比率で按分し、前後の日に割り当て |
+
+## ローカルで動かす
+
+Python 3.13以降、[uv](https://docs.astral.sh/uv/)、[just](https://just.systems/)を使います（macOSは`brew install uv just`）。
 
 ```bash
-just sync
-just pdp --help
-just test -q tests/integration/test_dbt_models.py \
-  tests/integration/test_screen_time_warehouse.py
+just sync        # 依存関係をインストール
+just pdp --help  # CLIのコマンド一覧
+
+# 「検証」の表に対応するテスト
+just test -q tests/integration/fitbit/test_fitbit_batch_pipeline.py \
+  tests/integration/iphone_screen_time/test_screen_time_event_ingestion.py \
+  tests/integration/test_screen_time_warehouse.py \
+  tests/integration/test_dbt_models.py
+
+just check       # lint・整形・型検査・全テスト（Bash・jqも使用）
 ```
 
-- **全体の検証** `just check`（Bash・jqも使用）
-- **ビルド** `just build`、`just docker-build`
+ビルドは`just build`（wheel）と`just docker-build`（コンテナ）で行います。
