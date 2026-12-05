@@ -6,7 +6,7 @@ Fitbitの睡眠・歩数・心拍、iPhone／Macのアプリ利用、OwnTracks�
 
 個人で継続運用するため、費用と保守の手間を抑えながら、通信障害のあとも保存を再開できる構成にしています。
 
-[全体構成](#全体構成) · [設計判断](#設計判断) · [ローカルで確認](#ローカルで確認)
+[全体構成](#全体構成) · [設計判断](#設計判断) · [運用構成](#運用構成) · [ローカルで確認](#ローカルで確認)
 
 ## 全体構成
 
@@ -32,6 +32,17 @@ OwnTracksとFitbitの取り込み処理は、DBへの保存が確定してから
 **排他の範囲を絞る。** 同じ期間を置き換えるFitbitには、API取得から保存確定まで期限付きロックを設け、古い取得結果による上書きを防ぎます。OwnTracksは同じ端末・内容から同じIDを作り、Screen TimeはMac側でソースごとに排他するため、Fitbitのロック中もそれぞれの取り込みを進められます。型付きデータへの変換と書き込みSQLは取得元ごとに持ち、新しい取得元も共通のDB接続・トランザクション処理を使えます。[並行取り込みのテスト](tests/integration/owntracks/test_owntracks_service.py#L171)
 
 **分析結果の意味を保つ。** MotherDuckは、ChatGPTから公式の接続機能（MCP）で読み取り専用のSQL分析ができ、ローカルのDuckDBで同じ集計SQLを検証できるため採用しました。提供元の記録は基礎テーブルに保持し、日別集計はdbtのビューで定義します。日本時間の日付で比較できるようにし、アプリ利用時間の観測分と推定分、欠測（`NULL`）と記録されたゼロを区別します。[データモデル](docs/platform/data-model.md)・[ChatGPTとの接続](docs/analytics/chatgpt-mcp.md)
+
+## 運用構成
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/platform/operations-dark.png">
+  <img src="docs/platform/operations.png" alt="GitHub ActionsからCloud Runへのリリース、Cloud Schedulerによる定期取り込みと日次照合、クラウド監視、Macの手動更新とローカルログを示す運用構成">
+</picture>
+
+- **どの版が動くかを追えるようにする。** PRではPython・コンテナ・TerraformをGitHub Actionsで検証します。デプロイではArtifact RegistryのDockerイメージをダイジェストで固定し、TerraformでCloud Runに反映します。稼働中と直前の版を保護し、Macのコレクターは検証済みのコミットを手動で適用します。[デプロイ](.github/workflows/terraform-deploy.yml)・[マージ条件](infra/github/README.md)
+- **日次の処理を減らす。** 集計ビューは参照時に最新の基礎データを読むため、dbtの定義適用を日次ジョブからデプロイに移しました。定義が変わったときにビューを作成・検証し、成功した版を記録します。[運用手順](docs/platform/operations.md#deploy)
+- **補修と稼働確認を分ける。** 日次ジョブはFitbitの直近2完了日を再取得し、OwnTracksの未取り込みを補修します。Screen Timeは必要なテーブルとビューの参照可否を検査します。クラウドのエラーやキューの滞留はCloud Monitoring、日次の成功通知が届かない場合は外部のHealthchecksで検知します。Mac上の収集が動いているかは各コレクターのローカルログで確認します。[日次処理と監視](docs/platform/operations.md#収集日次処理)
 
 ## ローカルで確認
 
