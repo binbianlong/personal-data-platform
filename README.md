@@ -39,12 +39,12 @@ OwnTracksとFitbitの取り込み処理は、DBへの保存が確定してから
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/platform/operations-dark.png">
-  <img src="docs/platform/operations.png" alt="GitHub ActionsからCloud Runへのリリース、Cloud Schedulerによる定期取り込みと日次照合、クラウド監視、Macの手動更新とローカルログを示す運用構成">
+  <img src="docs/platform/operations.png" alt="運用構成。クラウドのリリースとMacの手動更新、およびそれぞれで異常に気づいてからログを調べ、再実行・再取得・再送で復旧する流れ">
 </picture>
 
-- **どの版が動くかを追えるようにする。** PRではPython・コンテナ・TerraformをGitHub Actionsで検証します。デプロイではArtifact RegistryのDockerイメージをダイジェストで固定し、TerraformでCloud Runに反映します。稼働中と直前の版を保護し、Macのコレクターは検証済みのコミットを手動で適用します。[デプロイ](.github/workflows/terraform-deploy.yml)・[マージ条件](infra/github/README.md)
-- **日次の処理を減らす。** 集計ビューは参照時に最新の基礎データを読むため、dbtの定義適用を日次ジョブからデプロイに移しました。定義が変わったときにビューを作成・検証し、成功した版を記録します。[運用手順](docs/platform/operations.md#deploy)
-- **補修と稼働確認を分ける。** 日次ジョブはFitbitの直近2完了日を再取得し、OwnTracksの未取り込みを補修します。Screen Timeは必要なテーブルとビューの参照可否を検査します。クラウドのエラーやキューの滞留はCloud Monitoring、日次の成功通知が届かない場合は外部のHealthchecksで検知します。Mac上の収集が動いているかは各コレクターのローカルログで確認します。[日次処理と監視](docs/platform/operations.md#収集日次処理)
+- **リリースと切り戻し。** PRではPython・コンテナ・Terraformを検証し、Cloud Runにはダイジェストで固定したDockerイメージを反映します。切り戻し時は現行のDBスキーマとFitbitの通知形式に対応する版を選びます。[デプロイ](.github/workflows/terraform-deploy.yml)・[マージ条件](infra/github/README.md)
+- **分析ビューの更新。** 集計ビューは参照時に最新の基礎データを読むため、dbtの定義適用を日次ジョブからデプロイに移しました。定義が変わったときにビューを作成・検証し、成功した版を記録します。[運用手順](docs/platform/operations.md#deploy)
+- **異常の確認と復旧。** クラウドではキューの滞留や日次成功通知の途絶を手掛かりに、ログで失敗箇所を確認して復旧します。MacではコレクターのログとSQLiteで送信状態を確認し、再開時に同じ待機ファイルを再送します。[停止と復旧の手順](docs/platform/operations.md#停止と復旧)
 
 ## ローカルで確認
 
