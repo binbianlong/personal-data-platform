@@ -12,10 +12,10 @@ Fitbitの睡眠・歩数・心拍、iPhone／Macのアプリ利用、OwnTracks�
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/platform/architecture-dark.png">
-  <img src="docs/platform/architecture.png" alt="Mac上のiPhone・Mac別コレクター、Google Cloud上のOwnTracksとFitbitの取り込み、およびMotherDuckでの保存と分析の全体構成">
+  <img src="docs/platform/architecture.png" alt="全体構成。Mac上の独立した2つの収集経路と、Google Cloud上のOwnTracks・Fitbitの取り込みから、MotherDuckでの保存・分析まで。Cloud SchedulerはFitbitの取り込みを30分ごと、日次照合を毎日04:10 JSTに起動する">
 </picture>
 
-Screen Timeは、macOSの`launchd`で動く2つのPythonコレクターがそれぞれ30分間隔で収集します。iPhone用はMacに同期されたBiomeの記録、Mac用はローカルの記録を読みます。読み取りにはフルディスクアクセスが必要です。端末IDを疑似化する鍵とDBの認証情報はmacOS Keychainで管理します。[iPhoneの取得仕様](docs/sources/iphone-screen-time/acquisition.md)・[Macの取得仕様](docs/sources/mac-screen-time/acquisition.md)
+Macに同期されたiPhoneの利用記録とMac自身の利用記録は、macOSのBiomeから読み取ります。読み取りにはフルディスクアクセスを使い、端末IDの疑似化鍵とDBの認証情報はKeychainで管理します。[iPhoneの取得仕様](docs/sources/iphone-screen-time/acquisition.md)・[Macの取得仕様](docs/sources/mac-screen-time/acquisition.md)
 
 | 取得元 | 保存と再試行 |
 | --- | --- |
@@ -24,6 +24,8 @@ Screen Timeは、macOSの`launchd`で動く2つのPythonコレクターがそれ
 | Fitbit | Google HealthのWebhookは更新通知を届けます。通知をPub/Subにため、対象範囲をAPIで完全に取得できたときに更新します。再試行時はAPIから取り直します。 |
 
 OwnTracksとFitbitの取り込み処理は、DBへの保存が確定してからPub/Subの配信を完了扱いにします。[保存と再試行の設計](docs/platform/architecture.md#保存と再試行)
+
+日次照合ではFitbitの直近2完了日を再取得し、OwnTracksの未取り込みを補修します。Screen Timeは必要なテーブルとビューの参照可否を検査します。[日次照合の実装](src/personal_data_platform/daily/job.py)
 
 ## 設計判断
 
