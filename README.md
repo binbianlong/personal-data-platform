@@ -1,12 +1,18 @@
 # Personal Data Platform
 
-**睡眠・歩数・アプリ利用など、端末やサービスに分かれた生活の記録を、同じ日付で振り返るための個人データ基盤です。**
+**分散した生活データを継続して集め、ChatGPTから自然言語で横断分析する個人データ基盤です。**
 
-Fitbitの睡眠・歩数・心拍、iPhone／Macのアプリ利用、OwnTracksの位置情報を継続して集めます。たとえば、睡眠を終えた日を基準に、睡眠時間とその日の歩数・アプリ利用時間を比較できます。[分析クエリ例](docs/analytics/queries.md)
+Fitbitの睡眠・歩数・心拍、iPhone／Macのアプリ利用、OwnTracksの位置情報を統合します。個人で継続運用するため、Fitbitの通知はまとめて処理し、障害時は取得元ごとに再取得・再送・再取り込みできる構成にしました。
 
-個人で継続運用するため、費用と保守の手間を抑えながら、通信障害のあとも保存を再開できる構成にしています。
+**分析例** 「先週の睡眠時間・歩数・iPhoneの利用時間を、起床日ごとに表にして。」
 
-[全体構成](#全体構成) · [設計判断](#設計判断) · [運用構成](#運用構成) · [ローカルで確認](#ローカルで確認)
+日本時間の起床日で記録をそろえ、MotherDuckの読み取り専用共有を通じて分析します。[SQL例](docs/analytics/queries.md)・[ChatGPT接続](docs/analytics/chatgpt-mcp.md)
+
+| 収集・実行 | 保存・分析 | 開発・運用 |
+| --- | --- | --- |
+| Python 3.13、FastAPI、Cloud Run、Pub/Sub | SQLite、Cloud Storage、DuckDB／MotherDuck、dbt | Docker、Terraform、GitHub Actions、uv、just |
+
+[全体構成](#全体構成) · [設計判断](#設計判断) · [改善の検証結果](#改善の検証結果) · [運用構成](#運用構成) · [ローカルで確認](#ローカルで確認)
 
 ## 全体構成
 
@@ -15,25 +21,33 @@ Fitbitの睡眠・歩数・心拍、iPhone／Macのアプリ利用、OwnTracks�
   <img src="docs/platform/architecture.png" alt="全体構成。Mac上の独立した2つの収集経路と、Google Cloud上のOwnTracks・Fitbitの取り込みから、MotherDuckでの保存・分析まで。Cloud SchedulerはFitbitの取り込みを30分ごと、日次照合を毎日04:10 JSTに起動する">
 </picture>
 
-Macに同期されたiPhoneの利用記録とMac自身の利用記録は、macOSのBiomeから読み取ります。読み取りにはフルディスクアクセスを使い、端末IDの疑似化鍵とDBの認証情報はKeychainで管理します。[iPhoneの取得仕様](docs/sources/iphone-screen-time/acquisition.md)・[Macの取得仕様](docs/sources/mac-screen-time/acquisition.md)
-
-| 取得元 | 保存と再試行 |
-| --- | --- |
-| iPhone／Mac Screen Time | ソース別のSQLiteに送信状態を、ファイルに送信待ちデータを保持します。再接続後は同じ内容を再送し、MotherDuckへの書き込み確定後に送信状態の更新とファイル削除を行います。全履歴の正本はMotherDuckです。 |
-| OwnTracks | Cloud Run上のFastAPIが位置情報を受け、必要な項目をCloud Storageに保存します。保存完了通知で取り込みを起動し、保存済みデータとDBの記録を照合して欠落を補修できます。 |
-| Fitbit | Google HealthのWebhookは更新通知を届けます。通知をPub/Subにため、対象範囲をAPIで完全に取得できたときに更新します。再試行時はAPIから取り直します。 |
-
-OwnTracksとFitbitの取り込み処理は、DBへの保存が確定してからPub/Subの配信を完了扱いにします。[保存と再試行の設計](docs/platform/architecture.md#保存と再試行)
-
-日次照合ではFitbitの直近2完了日を再取得し、OwnTracksの未取り込みを補修します。Screen Timeは必要なテーブルとビューの参照可否を検査します。[日次照合の実装](src/personal_data_platform/daily/job.py)
+Macに同期されたiPhoneの利用記録とMac自身の利用記録は、macOSのBiomeから個別に収集します。Cloud SchedulerはFitbitの取り込みと日次照合を起動します。日次照合はFitbitの再取得、OwnTracksの欠落補修、Screen Timeのテーブル・ビュー検査を行います。[全体の仕様](docs/platform/architecture.md)・[日次照合の実装](src/personal_data_platform/daily/job.py)
 
 ## 設計判断
 
-**鮮度と費用のバランスを取る。** Fitbitは30分ごとの処理に切り替え、通知で指定された重複区間をまとめます。処理時間に加えて通常0〜30分の待ち時間を許容し、API取得とDB接続をまとめています。Cloud Runは最小インスタンス数を0に設定しています。統合テストでは、重複通知2件をAPI呼び出し・DB接続各1回で処理し、保存確定後に両方の通知を完了扱いにすることを確認できます。[Fitbit取得仕様](docs/sources/fitbit/acquisition.md)・[バッチのテスト](tests/integration/fitbit/test_fitbit_batch_pipeline.py#L65)
+**保存先は、日常の分析方法から選ぶ。** Google Cloudとの統合性からBigQueryも検討しました。設計当時に使っていたChatGPT環境で直接分析できることを優先し、公式MCPがあるMotherDuckを継続しました。分析アカウントに読み取り専用共有を付与し、dbtの集計SQLはローカルのDuckDBでも検証します。[構成の選定理由](docs/platform/architecture.md)・[分析モデル](dbt/models/)
 
-**排他の範囲を絞る。** 同じ期間を置き換えるFitbitには、API取得から保存確定まで期限付きロックを設け、古い取得結果による上書きを防ぎます。OwnTracksは同じ端末・内容から同じIDを作り、Screen TimeはMac側でソースごとに排他するため、Fitbitのロック中もそれぞれの取り込みを進められます。型付きデータへの変換と書き込みSQLは取得元ごとに持ち、新しい取得元も共通のDB接続・トランザクション処理を使えます。[並行取り込みのテスト](tests/integration/owntracks/test_owntracks_service.py#L171)
+**個人利用の容量と実行頻度に合わせる。** Cloud RunのHTTPサービスで受信・取り込みを分け、日次照合は独立したJobで実行します。サービスの最小インスタンス数は0です。AWSも候補に入れ、Cloud Storage Standardの無料枠（米国の対象リージョン合算で5 GB-month）と読み書きの操作数を判断材料にしました。現在は `us-west1` を使い、Cloud Runからの外向き通信量も計測できるようにしています。[Cloud Storageの無料枠](https://cloud.google.com/storage/pricing)・[通信量の計測方法](docs/platform/operations.md#処理別ネットワーク計測)
 
-**分析結果の意味を保つ。** MotherDuckは、ChatGPTから公式の接続機能（MCP）で読み取り専用のSQL分析ができ、ローカルのDuckDBで同じ集計SQLを検証できるため採用しました。提供元の記録は基礎テーブルに保持し、日別集計はdbtのビューで定義します。日本時間の日付で比較できるようにし、アプリ利用時間の観測分と推定分、欠測（`NULL`）と記録されたゼロを区別します。[データモデル](docs/platform/data-model.md)・[ChatGPTとの接続](docs/analytics/chatgpt-mcp.md)
+**Fitbitの鮮度と取り込み負荷を釣り合わせる。** 当初は通知の受領記録をCloud Storageに書き、Cloud Tasksへ登録していました。Pub/Subに通知を保持する構成へ移行し、取り込みは30分ごとの一括取得に統一しました。通常0〜30分の起動待ちを受け入れ、重複する取得範囲とDB接続をまとめます。OwnTracksはオブジェクトの保存完了通知で取り込み、日次照合でも未取り込みを補修します。[Fitbit取得仕様](docs/sources/fitbit/acquisition.md)・[OwnTracks取得仕様](docs/sources/owntracks/acquisition.md)
+
+### 取得元ごとの復旧
+
+| 取得元 | 現在の保存と復旧 |
+| --- | --- |
+| iPhone／Mac Screen Time | Cloud Storage経由の取り込みを、MacからMotherDuckへ直接送る構成に変更しました。SQLiteに送信状態を記録し、DB確定まで送信待ちファイルを保持します。通信が途切れた場合は同じファイルを再送します。 |
+| OwnTracks | Cloud Storageに保存した位置ログから再取り込みします。端末と内容から同じIDを作り、再配信や並行した取り込みでも二重登録を防ぎます。 |
+| Fitbit | 対象期間をGoogle Health APIから取り直し、完全に取得できた範囲を更新します。取得から保存までの期限付きロックで、古い取得結果による上書きを防ぎます。 |
+
+Pub/Subの配信完了やMacの送信済み記録は、DB確定を確認してから行います。以前の共通DBロックはFitbitの取得・保存に限定し、ほかの取得元は個別の重複防止で並行して進められるようにしました。接続とトランザクションの処理を共通化し、型付きデータへの変換と書き込みSQLは取得元ごとに持ちます。[保存と再試行の設計](docs/platform/architecture.md#保存と再試行)・[並行取り込みのテスト](tests/integration/owntracks/test_owntracks_service.py#L171)
+
+## 改善の検証結果
+
+| 変更 | 検証結果・比較の条件 |
+| --- | --- |
+| Fitbitの通知を集約 | 合成データの統合テストで、重複通知2件をAPI呼び出し・DB接続各1回で処理し、DB確定後に両方を完了扱いにしました。[集約テスト](tests/integration/fitbit/test_fitbit_batch_pipeline.py#L65) |
+| 日次の再取得範囲を絞る | Fitbitの自動補修を7日から直近2完了日に短縮しました（`b41f94c`）。より古い欠落は期間指定で補修できます。[復旧手順](docs/sources/fitbit/operations.md#停止と復旧) |
+| Screen Timeを一括INSERT | 行単位の送信を列配列の一括送信に変更し、現行の回帰テストで合成2,001行のINSERT発行1回を確認しました。移行時の実MotherDuck事前検証では、20,001行の単一INSERTに **0.656秒** かかりました（検証記録 `a9bf4f4b`）。[一括書き込みのテスト](tests/integration/iphone_screen_time/test_screen_time_event_ingestion.py#L121) |
 
 ## 運用構成
 
@@ -42,9 +56,9 @@ OwnTracksとFitbitの取り込み処理は、DBへの保存が確定してから
   <img src="docs/platform/operations.png" alt="運用構成。クラウドのリリースとMacの手動更新、およびそれぞれで異常に気づいてからログを調べ、再実行・再取得・再送で復旧する流れ">
 </picture>
 
-- **リリースと切り戻し。** PRではPython・コンテナ・Terraformを検証し、Cloud Runにはダイジェストで固定したDockerイメージを反映します。切り戻し時は現行のDBスキーマとFitbitの通知形式に対応する版を選びます。[デプロイ](.github/workflows/terraform-deploy.yml)・[マージ条件](infra/github/README.md)
-- **分析ビューの更新。** 集計ビューは参照時に最新の基礎データを読むため、dbtの定義適用を日次ジョブからデプロイに移しました。定義が変わったときにビューを作成・検証し、成功した版を記録します。[運用手順](docs/platform/operations.md#deploy)
-- **異常の確認と復旧。** クラウドではキューの滞留や日次成功通知の途絶を手掛かりに、ログで失敗箇所を確認して復旧します。MacではコレクターのログとSQLiteで送信状態を確認し、再開時に同じ待機ファイルを再送します。[停止と復旧の手順](docs/platform/operations.md#停止と復旧)
+- **リリースと切り戻し。** GitHub Actionsは短期認証（Workload Identity Federation）でGoogle Cloudに接続し、Terraformでイメージのダイジェストを指定して反映します。切り戻し時は現行のDBスキーマ・通知形式と互換性のある版を選びます。MacとCloud Runは共通の `pdp` CLIを使います。[デプロイ](.github/workflows/terraform-deploy.yml)・[マージ条件](infra/github/README.md)
+- **集計の定義が変わったときに反映。** dbtで分析用ビューを基礎テーブルから分け、定義の反映を日次ジョブからデプロイに移しました。参照時に最新データを読み、欠測と記録されたゼロ、アプリ利用時間の観測分と推定分を区別します。[データモデル](docs/platform/data-model.md)・[運用手順](docs/platform/operations.md#deploy)
+- **監視とデータ補修を分ける。** Cloud Monitoringの滞留通知、Healthchecksの日次成功通知の途絶、Macのローカルログが調査の手掛かりです。原因を確認したあと、処理に応じて再実行・再取得・再取り込みを行います。[停止と復旧の手順](docs/platform/operations.md#停止と復旧)
 
 ## ローカルで確認
 
@@ -56,7 +70,7 @@ just pdp --help
 just test -q tests/integration/test_dbt_models.py tests/integration/test_screen_time_warehouse.py
 ```
 
-テストはローカルのDuckDBとサンプルデータを使います。たとえば、日本時間の23:59から2分間の100歩を日ごとに50歩ずつ按分する例や、DBの確定応答が途切れた後に同じ利用記録を再送しても1件に保たれる例を確認できます。[日次集計のテスト](tests/integration/test_dbt_models.py)・[再送のテスト](tests/integration/test_screen_time_warehouse.py)
+合成データとローカルのDuckDBで、日付をまたぐ歩数の按分と、DBの確定応答が途切れた後の再送を検証できます。依存関係は `uv.lock` に固定し、開発コマンドは `just` にまとめています。[日次集計のテスト](tests/integration/test_dbt_models.py)・[再送のテスト](tests/integration/test_screen_time_warehouse.py)
 
 ### 検証・ビルド
 
