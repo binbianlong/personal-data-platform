@@ -104,7 +104,7 @@ Screen Timeの2つの数値は計測条件が異なるため、倍率では比�
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/platform/operations-dark.png">
-  <img src="docs/platform/operations.png" alt="クラウドとMacのリリース手順、異常の検知、ログの確認、再実行・再取得・再送による復旧。">
+  <img src="docs/platform/operations.png" alt="GitHub ActionsからWIFとTerraformでCloud Runへデプロイし、定常処理をCloud Logging・Cloud Monitoring・Healthchecksで監視する。MacのCollectorとMotherDuckの設定は手動で更新する。">
 </picture>
 
 - **デプロイ**: GitHub ActionsがWorkload Identity Federationで鍵ファイルなしにGoogle Cloudへ接続し、Terraformでイメージのdigestを指定して反映
