@@ -1,4 +1,4 @@
-"""The persistence boundary accepts data without executing decoder callbacks."""
+"""Source writes accept decoded data only and stay inside their transaction."""
 
 import time
 from contextlib import closing
@@ -6,6 +6,8 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from personal_data_platform.biome.motherduck import commit_snapshot
+from personal_data_platform.sources.fitbit.lease import acquire_fitbit_lease
 from personal_data_platform.sources.fitbit.models import Record, Snapshot, Window
 from personal_data_platform.sources.iphone_screen_time.batch import (
     IPhoneScreenTimeBatch as ScreenTimeBatch,
@@ -22,7 +24,8 @@ def test_raw_batch_cannot_take_control_of_database_execution():
     with closing(Warehouse(connect(WarehouseConfig(":memory:")))) as warehouse:
         warehouse.migrate()
         assert (
-            warehouse.commit_screen_time_snapshot(
+            commit_snapshot(
+                warehouse,
                 _raw(),
                 DataBatch([_record(_raw())]),
                 invalidated_event_keys=(),
@@ -34,7 +37,10 @@ def test_raw_batch_cannot_take_control_of_database_execution():
 
 
 def test_fitbit_commit_rolls_back_if_deadline_expires_after_writing(monkeypatch):
-    from personal_data_platform.sources.fitbit.motherduck import FitbitBatch
+    from personal_data_platform.sources.fitbit.motherduck import (
+        FitbitBatch,
+        commit_fitbit_snapshot,
+    )
 
     now = datetime(2026, 10, 30, tzinfo=UTC)
     window = Window("steps", now, now + timedelta(days=1))
@@ -52,9 +58,10 @@ def test_fitbit_commit_rolls_back_if_deadline_expires_after_writing(monkeypatch)
     monkeypatch.setattr(FitbitBatch, "write_snapshot", expire_after_write)
     with closing(Warehouse(connect(WarehouseConfig(":memory:")))) as warehouse:
         warehouse.migrate()
-        assert warehouse.acquire_fitbit_lease("owner", lease_seconds=60)
+        assert acquire_fitbit_lease(warehouse, "owner", lease_seconds=60)
         with pytest.raises(TimeoutError):
-            warehouse.commit_fitbit_snapshot(
+            commit_fitbit_snapshot(
+                warehouse,
                 snapshot,
                 owner_id="owner",
                 deadline=110.0,

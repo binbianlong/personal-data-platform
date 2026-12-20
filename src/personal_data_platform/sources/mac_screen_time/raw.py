@@ -26,7 +26,6 @@ from personal_data_platform.raw.models import RawObject
 
 SOURCE_ID = "mac_screen_time"
 APP_USAGE_STREAM = "app-usage"
-RAW_PREFIX = "raw/mac_screen_time/v2"
 
 
 def ScreenTimeRawIdentity(

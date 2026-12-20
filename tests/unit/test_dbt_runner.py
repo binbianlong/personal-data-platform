@@ -7,10 +7,9 @@ from personal_data_platform.storage.migrations import DEFAULT_MIGRATIONS
 
 
 @pytest.mark.parametrize("stream", [None, "health"])
-def test_fitbit_dbt_selector_does_not_require_a_raw_adapter(monkeypatch, stream):
+def test_cloud_dbt_limits_models_to_the_selected_source(monkeypatch, stream):
     import duckdb
 
-    from personal_data_platform.sources import registry
     from personal_data_platform.storage.motherduck import Warehouse
 
     warehouse = Warehouse(duckdb.connect())
@@ -18,11 +17,6 @@ def test_fitbit_dbt_selector_does_not_require_a_raw_adapter(monkeypatch, stream)
     monkeypatch.setenv("MOTHERDUCK_TOKEN", "synthetic-token")
     monkeypatch.setattr(dbt_runner, "open_warehouse", lambda config=None: warehouse)
     monkeypatch.setattr(warehouse, "close", lambda: None)
-    monkeypatch.setattr(
-        registry,
-        "get_source",
-        lambda *a, **kw: pytest.fail("Fitbit dbt must not resolve a Raw adapter"),
-    )
     calls = []
     monkeypatch.setattr(dbt_runner, "run_dbt", lambda **kwargs: calls.append(kwargs))
     try:
@@ -36,12 +30,13 @@ def test_fitbit_dbt_selector_does_not_require_a_raw_adapter(monkeypatch, stream)
 def test_cloud_dbt_initializes_schema_and_leaves_fitbit_lease_untouched(monkeypatch, fitbit_busy):
     import duckdb
 
+    from personal_data_platform.sources.fitbit.lease import acquire_fitbit_lease
     from personal_data_platform.storage.motherduck import Warehouse
 
     warehouse = Warehouse(duckdb.connect())
     if fitbit_busy:
         warehouse.migrate()
-        assert warehouse.acquire_fitbit_lease("fitbit", lease_seconds=600)
+        assert acquire_fitbit_lease(warehouse, "fitbit", lease_seconds=600)
     owner = "fitbit" if fitbit_busy else None
     calls = []
     monkeypatch.setenv("MOTHERDUCK_DATABASE", "production")

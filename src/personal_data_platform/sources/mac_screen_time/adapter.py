@@ -1,18 +1,16 @@
-"""Screen Time stream ingestion and recovery contracts."""
+"""Screen Time source contract; the collector on the Mac saves its own events."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from datetime import datetime
-from typing import Literal
 
 from personal_data_platform.raw.models import RawObject
-from personal_data_platform.sources.contracts import DecodedBatch, RawRepository, SourceHealth
+from personal_data_platform.sources.contracts import Commands, DailyResult, DailyRun
 
+from .batch import MacScreenTimeBatch
 from .parser import PARSER_VERSION, parse_segb_bytes
 from .raw import (
     APP_USAGE_STREAM,
-    RAW_PREFIX,
     RAW_SCHEMA_VERSION,
     decode_segment_envelope,
     parse_raw_object_key,
@@ -25,18 +23,23 @@ class MacScreenTimeSource:
 
     source_id = "mac_screen_time"
     stream = APP_USAGE_STREAM
-    raw_storage: Literal["gcs", "sqlite"] = "sqlite"
     schema_versions: tuple[int, ...] = (RAW_SCHEMA_VERSION,)
     parser_version = PARSER_VERSION
-    raw_prefixes: tuple[str, ...] = (f"{RAW_PREFIX}/",)
-    raw_suffixes: tuple[str, ...] = (".segb.gz",)
     required_relations: tuple[str, ...] = (
         "base.mac_screen_time_event",
         "marts.mac_screen_time_interval",
         "marts.daily_mac_screen_time_total",
     )
     dbt_selector = "tag:mac_screen_time"
-    monitor_name = "mac_screen_time_reconciliation"
+
+    def add_command(self, commands: Commands) -> None:
+        from .cli import configure
+
+        configure(commands.add_parser("mac-screen-time", help="collect Mac Screen Time"))
+
+    def run_daily(self, run: DailyRun) -> DailyResult:
+        """Leave delivery to the collector, whose own logs show whether it is running."""
+        return DailyResult("succeeded", {"collector_liveness": "local_logs"})
 
     def validate_raw_key(self, key: str) -> None:
         validate_raw_object_key(key)
@@ -51,9 +54,7 @@ class MacScreenTimeSource:
             storage_generation=storage_generation,
         )
 
-    def decode(self, raw: RawObject, payload: bytes) -> DecodedBatch:
-        from .batch import MacScreenTimeBatch
-
+    def decode(self, raw: RawObject, payload: bytes) -> MacScreenTimeBatch:
         if (
             raw.source_id != self.source_id
             or raw.stream != self.stream
@@ -68,23 +69,3 @@ class MacScreenTimeSource:
             segment_kind=kind,
             parser_version_override=self.parser_version,
         )
-
-    def repository_from_env(self) -> RawRepository:
-        from .storage import LocalRepository
-
-        return LocalRepository.from_env(source=self)
-
-    def audit(
-        self, repository: RawRepository, observations: Sequence[RawObject], now: datetime
-    ) -> SourceHealth:
-        from personal_data_platform.biome.audit import audit_source
-
-        return audit_source(repository, observations, now)
-
-    def inventory(self, observations: Sequence[RawObject]) -> dict[str, object]:
-        return {
-            "device_count": len({raw.subject_key for raw in observations}),
-            "segment_count": len(
-                {(raw.subject_key, raw.stream, raw.logical_key) for raw in observations}
-            ),
-        }

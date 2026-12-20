@@ -10,6 +10,7 @@ from .models import DATA_TYPES, parse_time
 
 
 def configure(parser: argparse.ArgumentParser) -> None:
+    parser.set_defaults(run=run)
     commands = parser.add_subparsers(dest="fitbit_command", required=True)
     sync = commands.add_parser(
         "sync", help="repair a half-open physical range; dates use Asia/Tokyo"

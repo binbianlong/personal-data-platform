@@ -12,12 +12,11 @@ from collections.abc import Iterable, Mapping
 from personal_data_platform.raw.models import RawObject
 from personal_data_platform.sources.contracts import (
     RawRepository,
-    SourceAdapter,
+    RawSource,
     list_source_raw,
     validate_observations,
-    validate_runtime_policy,
 )
-from personal_data_platform.sources.registry import get_source
+from personal_data_platform.sources.owntracks.adapter import OwnTracksSource
 from personal_data_platform.storage.factory import open_warehouse
 from personal_data_platform.storage.warehouse import Warehouse, WarehouseConnectionError
 
@@ -46,13 +45,12 @@ def run_loader(
     repository: RawRepository,
     warehouse: Warehouse,
     *,
-    source: SourceAdapter | None = None,
+    source: RawSource,
     prefix: str | None = None,
     reprocess: bool = False,
     _deadline: float | None = None,
 ) -> LoadSummary:
-    """Load pending OwnTracks observations across supported schemas."""
-    source = source or get_source("owntracks")
+    """Load pending observations across the schemas the source supports."""
     refs = list_source_raw(repository, source, prefix)
     return run_loader_objects(
         repository,
@@ -69,16 +67,12 @@ def run_loader_objects(
     warehouse: Warehouse,
     observations: Iterable[RawObject],
     *,
-    source: SourceAdapter,
+    source: RawSource,
     reprocess: bool = False,
     buffered_payloads: Mapping[str, bytes] | None = None,
     _deadline: float | None = None,
 ) -> LoadSummary:
     """Load only generation-pinned references; never list storage or run migrations."""
-    if source.source_id != "owntracks":
-        raise ValueError(
-            "object loader supports OwnTracks only; Screen Time uses its local pending queue"
-        )
     refs = validate_observations(source, observations)
     deadline = time.monotonic() + 50 * 60
     if _deadline is not None:
@@ -95,7 +89,7 @@ def run_loader_objects(
     timer = interrupt_after(warehouse, deadline - time.monotonic())
     try:
         already_loaded = (
-            set() if reprocess else warehouse.location_point_ids(raw.logical_key for raw in refs)
+            set() if reprocess else source.loaded_ids(warehouse, (raw.logical_key for raw in refs))
         )
         pending = [raw for raw in refs if raw.logical_key not in already_loaded]
         for raw in pending:
@@ -107,10 +101,8 @@ def run_loader_objects(
                     else repository.get_raw(raw.key, generation=raw.storage_generation)
                 )
                 payload = _decompress_and_verify(raw, stored)
-                batch = source.decode(raw, payload)
-                check_deadline()
-                record_count += warehouse.load_object(
-                    raw, batch=batch, reprocess=reprocess, deadline=deadline
+                record_count += source.load(
+                    warehouse, raw, payload, reprocess=reprocess, deadline=deadline
                 )
                 succeeded += 1
             except (WarehouseConnectionError, TimeoutError):
@@ -135,8 +127,7 @@ def run_loader_objects(
 
 def run_loader_from_env(*, prefix: str | None = None, reprocess: bool = False) -> int:
     """Runtime entrypoint for an explicit OwnTracks Raw load or reprocess."""
-    source = get_source("owntracks")
-    validate_runtime_policy(source)
+    source = OwnTracksSource()
     warehouse = open_warehouse()
     try:
         warehouse.migrate()

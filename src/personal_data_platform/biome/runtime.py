@@ -9,15 +9,29 @@ import time
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import cast
+from typing import Protocol
 
-from personal_data_platform.sources.contracts import SourceAdapter
+from personal_data_platform.raw.models import RawObject
 from personal_data_platform.storage.factory import WarehouseConfig, open_warehouse
 from personal_data_platform.storage.warehouse import Warehouse
 
 from .collector import CollectionStats, CollectorSourceError, ScreenTimeCollector
 from .collector_state import CollectorState
-from .motherduck import BiomeBatch, adopted_records
+from .motherduck import BiomeBatch, adopted_records, commit_snapshot, has_events
+
+
+class ScreenTimeSource(Protocol):
+    """What collection and delivery need from the iPhone or Mac source."""
+
+    source_id: str
+    stream: str
+    parser_version: str
+
+    def parse_raw_key(
+        self, key: str, *, storage_created_at: datetime, storage_generation: int
+    ) -> RawObject: ...
+
+    def decode(self, raw: RawObject, payload: bytes) -> BiomeBatch: ...
 
 
 def _ensure_initialized(state: CollectorState, warehouse: Warehouse) -> None:
@@ -25,7 +39,7 @@ def _ensure_initialized(state: CollectorState, warehouse: Warehouse) -> None:
         version = connection.execute("PRAGMA user_version").fetchone()[0]
         if version == 1:
             return
-        if version != 0 or warehouse.has_screen_time_events(source_id=state.source_id):
+        if version != 0 or has_events(warehouse, source_id=state.source_id):
             raise RuntimeError(
                 "Screen Time local reference bootstrap must be verified before collection"
             )
@@ -36,7 +50,7 @@ def collect(
     collector: ScreenTimeCollector,
     state: CollectorState,
     *,
-    source: SourceAdapter,
+    source: ScreenTimeSource,
     warehouse_config: Callable[[], WarehouseConfig],
     poll_seconds: float,
     watch: bool,
@@ -128,13 +142,13 @@ def collect(
         return 0
 
 
-def load_pending(state: CollectorState, warehouse: Warehouse, *, source: SourceAdapter) -> None:
+def load_pending(state: CollectorState, warehouse: Warehouse, *, source: ScreenTimeSource) -> None:
     """Drain under the same process lock used by collection."""
     with state.lock():
         _load_pending(state, warehouse, source=source)
 
 
-def _load_pending(state: CollectorState, warehouse: Warehouse, *, source: SourceAdapter) -> int:
+def _load_pending(state: CollectorState, warehouse: Warehouse, *, source: ScreenTimeSource) -> int:
     if state.source_id != source.source_id:
         raise ValueError("collector state belongs to a different source")
     loaded = 0
@@ -153,12 +167,12 @@ def _load_pending(state: CollectorState, warehouse: Warehouse, *, source: Source
         batch = source.decode(raw, gzip.decompress(pending.compressed_payload))
         if batch.parser_version != source.parser_version:
             raise RuntimeError("decoded parser version does not match pinned pending version")
-        records = adopted_records(cast(BiomeBatch, batch))
+        records = adopted_records(batch)
         keys = [r.event_key for r in records if r.event_key is not None]
         state.pin_parser(identity.object_key, source.parser_version)
         invalidated = state.invalidated_event_keys(raw.key, keys)
-        warehouse.commit_screen_time_snapshot(
-            raw, batch, invalidated_event_keys=invalidated, deadline=deadline
+        commit_snapshot(
+            warehouse, raw, batch, invalidated_event_keys=invalidated, deadline=deadline
         )
         # Exceptions, including an unknown COMMIT outcome, leave this payload pending.
         state.mark_loaded(raw.key, event_keys=keys)

@@ -1,4 +1,4 @@
-"""Run ingestion using a warehouse with no database connection or SQL interface."""
+"""Run the loader for a source that saves without a database connection or SQL."""
 
 import json
 from datetime import UTC, datetime
@@ -6,17 +6,18 @@ from threading import Event
 
 from personal_data_platform.loader.deadline import interrupt_after
 from personal_data_platform.loader.job import run_loader
+from personal_data_platform.sources.owntracks.adapter import OwnTracksSource
 from personal_data_platform.sources.owntracks.raw import prepare_location
-from personal_data_platform.sources.registry import get_source
 
 
-def test_loader_retries_and_skips_using_a_connection_free_warehouse():
-    source = get_source("owntracks", "location")
+def test_loader_leaves_persistence_to_the_source():
     key, _, compressed = prepare_location(
         json.dumps({"_type": "location", "tst": 1791504000, "lat": 35, "lon": 139}).encode(),
         device_key="a" * 64,
     )
-    raw = source.parse_raw_key(key, storage_created_at=datetime.now(UTC), storage_generation=1)
+    raw = OwnTracksSource().parse_raw_key(
+        key, storage_created_at=datetime.now(UTC), storage_generation=1
+    )
 
     class Repository:
         def list_raw(self, prefix):
@@ -26,30 +27,32 @@ def test_loader_retries_and_skips_using_a_connection_free_warehouse():
             assert key == raw.key and generation == 1
             return compressed
 
-    class MemoryWarehouse:
-        connection_usable = True
-        loaded = set()
-        locations = {}
-        interrupted = Event()
+    class MemorySource(OwnTracksSource):
+        def __init__(self):
+            self.locations = {}
 
-        def location_point_ids(self, ids=None):
-            return set(ids or ()) & self.loaded
+        def loaded_ids(self, warehouse, ids=None):
+            return self.locations.keys() & set(ids)
 
-        def load_object(self, value, *, batch, reprocess, deadline):
+        def load(self, warehouse, value, payload, *, reprocess, deadline):
             assert value == raw and not reprocess and deadline > 0
-            self.locations[value.logical_key] = (batch.message["lat"], batch.message["lon"])
-            self.loaded.add(value.logical_key)
-            return batch.record_count
+            message = self.decode(value, payload).message
+            self.locations[value.logical_key] = (message["lat"], message["lon"])
+            return 1
+
+    class IdleWarehouse:
+        connection_usable = True
+        interrupted = Event()
 
         def interrupt(self):
             self.interrupted.set()
 
-    warehouse = MemoryWarehouse()
+    source, warehouse = MemorySource(), IdleWarehouse()
     first = run_loader(Repository(), warehouse, source=source)
     repeated = run_loader(Repository(), warehouse, source=source)
     assert (first.succeeded, first.failed, first.records) == (1, 0, 1)
     assert (repeated.succeeded, repeated.skipped) == (0, 1)
-    assert warehouse.locations == {raw.logical_key: (35, 139)}
+    assert source.locations == {raw.logical_key: (35, 139)}
     timer = interrupt_after(warehouse, 0.01)
     timer.join(timeout=1)
     assert warehouse.interrupted.is_set()

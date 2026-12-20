@@ -7,8 +7,8 @@ from datetime import timedelta
 import duckdb
 import pytest
 
+from personal_data_platform.biome.motherduck import write_state
 from personal_data_platform.sources.iphone_screen_time.adapter import IPhoneScreenTimeSource
-from personal_data_platform.sources.iphone_screen_time.motherduck import write_state
 from tests.screen_time_helpers import Repository, event, segb
 
 

@@ -1,43 +1,24 @@
-"""Transactional MotherDuck/DuckDB persistence for source records."""
+"""MotherDuck/DuckDB connection and transaction boundary shared by every source."""
 
 from __future__ import annotations
 
-import math
 import os
 import re
 import time
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 from uuid import uuid4
 
 from personal_data_platform.network_diagnostics import instrument_connection, network_phase
-from personal_data_platform.raw.models import RawObject
-from personal_data_platform.sources.contracts import DecodedBatch
-from personal_data_platform.sources.fitbit.models import (
-    HeartRateMinuteSnapshot,
-    Snapshot,
-    WriteResult,
-)
-from personal_data_platform.sources.fitbit.motherduck import FitbitBatch, FitbitMinuteBatch
-from personal_data_platform.sources.iphone_screen_time import motherduck as iphone_screen_time
-from personal_data_platform.sources.iphone_screen_time.batch import IPhoneScreenTimeBatch
-from personal_data_platform.sources.mac_screen_time import motherduck as mac_screen_time
-from personal_data_platform.sources.mac_screen_time.batch import MacScreenTimeBatch
-from personal_data_platform.sources.owntracks import motherduck as owntracks
-from personal_data_platform.sources.owntracks.batch import OwnTracksBatch
 from personal_data_platform.storage.migrations import apply_migrations
-from personal_data_platform.storage.warehouse import WarehouseConnectionError, WarehouseLeaseError
+from personal_data_platform.storage.warehouse import WarehouseConnectionError
 
 if TYPE_CHECKING:
     from duckdb import DuckDBPyConnection
-
-
-# Keep the persisted key so old and new Fitbit clients exclude one another during rollout.
-_FITBIT_LEASE_KEY = "loader"
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,8 +70,13 @@ def connect(config: WarehouseConfig) -> DuckDBPyConnection:
         )
 
 
+def _require_time(deadline: float | None) -> None:
+    if deadline is not None and time.monotonic() >= deadline:
+        raise TimeoutError("warehouse write deadline exceeded")
+
+
 class Warehouse:
-    """Commit source records atomically, with no remote ingestion receipts."""
+    """Run each source's own statements atomically, with no remote ingestion receipts."""
 
     def __init__(self, connection: DuckDBPyConnection) -> None:
         self.connection = cast("DuckDBPyConnection", instrument_connection(connection))
@@ -103,9 +89,20 @@ class Warehouse:
         apply_migrations(self, migrations, allow_upgrade=allow_upgrade)
 
     @contextmanager
-    def _transaction(
-        self, operation: str, *, defer_commit_conflict: bool = False
-    ) -> Iterator[None]:
+    def transaction(
+        self,
+        operation: str,
+        *,
+        deadline: float | None = None,
+        defer_commit_conflict: bool = False,
+    ) -> Iterator[DuckDBPyConnection]:
+        """Commit everything written on the yielded connection, or nothing.
+
+        A write that outlives its `time.monotonic()` deadline rolls back. After an unknown
+        outcome the connection stays unusable, except that `defer_commit_conflict` re-raises
+        a commit the database is known to have rejected for a duplicate key.
+        """
+        _require_time(deadline)
         if not self.connection_usable:
             raise WarehouseConnectionError("reopen warehouse after an uncertain transaction")
         try:
@@ -114,7 +111,8 @@ class Warehouse:
             self.connection_usable = False
             raise WarehouseConnectionError(f"cannot begin {operation}; reopen warehouse") from error
         try:
-            yield
+            yield self.connection
+            _require_time(deadline)
         except BaseException:
             try:
                 self.connection.execute("ROLLBACK")
@@ -147,171 +145,6 @@ class Warehouse:
                     raise
             self.connection_usable = False
             raise WarehouseConnectionError(f"{operation} commit outcome unknown") from error
-
-    def require_fitbit_lease(self, owner_id: str, *, remaining_seconds: int = 1) -> None:
-        """Check ownership before a Fitbit API request or snapshot transaction."""
-        if not self.connection_usable:
-            raise WarehouseConnectionError("reopen warehouse after an uncertain transaction")
-        row = self.connection.execute(
-            "SELECT owner_id, expires_at FROM ops.job_lock WHERE job_name=?", [_FITBIT_LEASE_KEY]
-        ).fetchone()
-        if (
-            row is None
-            or row[0] != owner_id
-            or row[1] <= datetime.now(UTC) + timedelta(seconds=remaining_seconds)
-        ):
-            raise WarehouseLeaseError("Fitbit lease ownership lost or insufficient time remains")
-
-    def _fence_fitbit_lease(self, owner_id: str, *, remaining_seconds: int = 1) -> None:
-        """Write the shared row inside a transaction to conflict with takeover."""
-        threshold = datetime.now(UTC) + timedelta(seconds=remaining_seconds)
-        # A real expiry-column write establishes the dependency on takeover.
-        # DuckDB's RETURNING path and no-op updates do not reliably do this.
-        # The one-microsecond reduction never extends the lease.
-        row = self.connection.execute(
-            "UPDATE ops.job_lock SET expires_at=expires_at - INTERVAL 1 MICROSECOND "
-            "WHERE job_name=? AND owner_id=? AND expires_at>?",
-            [_FITBIT_LEASE_KEY, owner_id, threshold + timedelta(microseconds=1)],
-        ).fetchone()
-        if row is None or row[0] != 1:
-            raise WarehouseLeaseError("Fitbit lease ownership lost or insufficient time remains")
-
-    def _remaining(self, deadline: float, monotonic: Callable[[], float]) -> int:
-        seconds = deadline - monotonic()
-        if seconds <= 0:
-            raise TimeoutError("warehouse write deadline exceeded")
-        return max(1, math.ceil(seconds))
-
-    @contextmanager
-    def _timed_write(
-        self, deadline: float, *, defer_commit_conflict: bool = False
-    ) -> Iterator[None]:
-        self._remaining(deadline, time.monotonic)
-        with self._transaction("source write", defer_commit_conflict=defer_commit_conflict):
-            yield
-            self._remaining(deadline, time.monotonic)
-
-    def commit_fitbit_snapshot(
-        self,
-        snapshot: Snapshot | HeartRateMinuteSnapshot,
-        *,
-        owner_id: str,
-        deadline: float,
-        monotonic: Callable[[], float] = time.monotonic,
-    ) -> WriteResult:
-        batch = (
-            FitbitMinuteBatch(snapshot)
-            if isinstance(snapshot, HeartRateMinuteSnapshot)
-            else FitbitBatch(snapshot)
-        )
-        self.require_fitbit_lease(owner_id, remaining_seconds=self._remaining(deadline, monotonic))
-        with self._transaction("Fitbit snapshot"):
-            self._fence_fitbit_lease(
-                owner_id, remaining_seconds=self._remaining(deadline, monotonic)
-            )
-            result = batch.write_snapshot(self.connection)
-            self._fence_fitbit_lease(
-                owner_id, remaining_seconds=self._remaining(deadline, monotonic)
-            )
-            return result
-
-    def commit_screen_time_snapshot(
-        self,
-        raw: RawObject,
-        batch: DecodedBatch,
-        *,
-        invalidated_event_keys: Sequence[str],
-        deadline: float,
-    ) -> int:
-        if isinstance(batch, IPhoneScreenTimeBatch) and raw.source_id == "iphone_screen_time":
-            with self._timed_write(deadline):
-                return iphone_screen_time.write_state(
-                    self.connection, raw, batch, invalidated_event_keys=invalidated_event_keys
-                )
-        if isinstance(batch, MacScreenTimeBatch) and raw.source_id == "mac_screen_time":
-            with self._timed_write(deadline):
-                return mac_screen_time.write_state(
-                    self.connection, raw, batch, invalidated_event_keys=invalidated_event_keys
-                )
-        raise ValueError(f"unsupported Screen Time batch for source: {raw.source_id}")
-
-    def has_screen_time_events(self, *, source_id: str) -> bool:
-        if source_id not in {"iphone_screen_time", "mac_screen_time"}:
-            raise ValueError(f"unsupported Screen Time source: {source_id}")
-        row = self.connection.execute(
-            f"SELECT EXISTS (SELECT 1 FROM base.{source_id}_event)"
-        ).fetchone()
-        return bool(row and row[0])
-
-    def location_point_ids(self, ids: Iterable[str] | None = None) -> set[str]:
-        """Filter incoming IDs; full inventory is reserved for reconciliation."""
-        if ids is None:
-            rows = self.connection.execute(
-                "SELECT location_point_id FROM base.location_point"
-            ).fetchall()
-        else:
-            keys = tuple(set(ids))
-            if not keys:
-                return set()
-            rows = self.connection.execute(
-                "SELECT location_point_id FROM base.location_point WHERE location_point_id IN (SELECT unnest(?::VARCHAR[]))",
-                [keys],
-            ).fetchall()
-        return {str(row[0]) for row in rows}
-
-    def load_object(
-        self, raw: RawObject, *, batch: DecodedBatch, reprocess: bool, deadline: float
-    ) -> int:
-        if not isinstance(batch, OwnTracksBatch) or raw.source_id != "owntracks":
-            raise ValueError(
-                "object loader supports only OwnTracks; Screen Time uses its local pending queue"
-            )
-        import duckdb
-
-        try:
-            with self._timed_write(deadline, defer_commit_conflict=not reprocess):
-                return owntracks.write_batch(self.connection, raw, batch, reprocess=reprocess)
-        except (duckdb.TransactionException, duckdb.ConstraintException) as error:
-            if not reprocess and "duplicate key" in str(error).lower():
-                if raw.logical_key in self.location_point_ids([raw.logical_key]):
-                    return 0
-            raise
-
-    def acquire_fitbit_lease(self, owner_id: str, *, lease_seconds: int) -> bool:
-        import duckdb
-
-        now = datetime.now(UTC)
-        expires_at = now + timedelta(seconds=lease_seconds)
-        try:
-            with self._transaction("lease acquisition", defer_commit_conflict=True):
-                current = self.connection.execute(
-                    "SELECT owner_id, expires_at FROM ops.job_lock WHERE job_name=?",
-                    [_FITBIT_LEASE_KEY],
-                ).fetchone()
-                if current is not None and current[0] != owner_id and current[1] > now:
-                    return False
-                if current is None:
-                    self.connection.execute(
-                        "INSERT INTO ops.job_lock VALUES (?, ?, ?)",
-                        [_FITBIT_LEASE_KEY, owner_id, expires_at],
-                    )
-                else:
-                    self.connection.execute(
-                        "UPDATE ops.job_lock SET owner_id=?, expires_at=? WHERE job_name=?",
-                        [owner_id, expires_at, _FITBIT_LEASE_KEY],
-                    )
-        except (duckdb.TransactionException, duckdb.ConstraintException):
-            return False
-        return True
-
-    def release_fitbit_lease(self, owner_id: str) -> None:
-        if not self.connection_usable:
-            return
-        with self._transaction("lease release"):
-            self.connection.execute(
-                "DELETE FROM ops.job_lock WHERE job_name=? AND owner_id=?",
-                [_FITBIT_LEASE_KEY, owner_id],
-            )
 
     def interrupt(self) -> None:
         if self.connection_usable:

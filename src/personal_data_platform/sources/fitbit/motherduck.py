@@ -1,14 +1,20 @@
-"""Replace complete, freshly acquired ranges in the caller's transaction."""
+"""Replace complete, freshly acquired ranges while the acquisition lease is held."""
 
 from __future__ import annotations
 
 import hashlib
 import json
+import math
+import time
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING
 
+from personal_data_platform.storage.warehouse import Warehouse
+
 from .details import SleepSummary
+from .lease import fence_fitbit_lease, require_fitbit_lease
 from .models import (
     DAILY_TYPES,
     DATE_TYPES,
@@ -24,6 +30,35 @@ from .models import (
 
 if TYPE_CHECKING:
     from duckdb import DuckDBPyConnection
+
+
+def commit_fitbit_snapshot(
+    warehouse: Warehouse,
+    snapshot: Snapshot | HeartRateMinuteSnapshot,
+    *,
+    owner_id: str,
+    deadline: float,
+    monotonic: Callable[[], float] = time.monotonic,
+) -> WriteResult:
+    """Commit one acquired range only if its owner keeps the lease until the deadline."""
+    batch = (
+        FitbitMinuteBatch(snapshot)
+        if isinstance(snapshot, HeartRateMinuteSnapshot)
+        else FitbitBatch(snapshot)
+    )
+
+    def remaining() -> int:
+        seconds = deadline - monotonic()
+        if seconds <= 0:
+            raise TimeoutError("warehouse write deadline exceeded")
+        return max(1, math.ceil(seconds))
+
+    require_fitbit_lease(warehouse, owner_id, remaining_seconds=remaining())
+    with warehouse.transaction("Fitbit snapshot") as connection:
+        fence_fitbit_lease(connection, owner_id, remaining_seconds=remaining())
+        result = batch.write_snapshot(connection)
+        fence_fitbit_lease(connection, owner_id, remaining_seconds=remaining())
+        return result
 
 
 def heart_rate_minute_id(data_source_family: str, start: datetime, aggregation_version: str) -> str:

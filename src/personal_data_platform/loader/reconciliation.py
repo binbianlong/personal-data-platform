@@ -1,25 +1,22 @@
-"""Audit and repair OwnTracks Raw objects during daily processing."""
+"""Audit stored Raw against the warehouse and repair objects that never loaded."""
 
 from __future__ import annotations
 
-import logging
 import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 
-from personal_data_platform.loader.job import run_loader_objects
 from personal_data_platform.raw.models import RawObject
 from personal_data_platform.sources.contracts import (
     RawRepository,
-    SourceAdapter,
+    RawSource,
     list_source_raw,
     selected_prefixes,
     validate_observations,
 )
-from personal_data_platform.sources.registry import get_source
 from personal_data_platform.storage.warehouse import Warehouse
 
-LOGGER = logging.getLogger(__name__)
+from .job import run_loader_objects
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,8 +30,6 @@ class ReconciliationResult:
     missing_object_count: int
     failed_object_count: int
     orphaned_loaded_object_count: int
-    missing_relations: tuple[str, ...] = ()
-    failed_relation_queries: tuple[str, ...] = ()
     details: dict[str, object] = field(default_factory=dict)
 
     @property
@@ -42,39 +37,18 @@ class ReconciliationResult:
         return self.status == "succeeded"
 
 
-def check_required_relations(
-    warehouse: Warehouse, required_relations: tuple[str, ...]
-) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    available = warehouse.relation_names()
-    missing = tuple(sorted(set(required_relations) - available))
-    failed = []
-    for relation in required_relations:
-        if relation in available:
-            try:
-                warehouse.check_relation(relation)
-            except Exception:
-                LOGGER.exception("required relation query failed: %s", relation)
-                failed.append(relation)
-    return missing, tuple(failed)
-
-
-def reconcile_owntracks(
+def reconcile_raw(
     repository: RawRepository,
     warehouse: Warehouse,
     *,
-    source: SourceAdapter | None = None,
+    source: RawSource,
     prefix: str | None = None,
     repair_missing: bool = True,
     now: datetime | None = None,
     raw_objects: tuple[RawObject, ...] | None = None,
     deadline: float | None = None,
 ) -> ReconciliationResult:
-    """Compare complete GCS logical IDs directly with base, repairing missing points."""
-    source = source or get_source("owntracks")
-    if source.source_id != "owntracks":
-        raise ValueError(
-            "Raw reconciliation supports OwnTracks; Screen Time history is canonical in base"
-        )
+    """Compare every stored logical ID directly with base, repairing missing objects."""
     if selected_prefixes(source, prefix) != source.raw_prefixes:
         raise ValueError("reconciliation must audit every canonical prefix for the source stream")
     started_at = now or datetime.now(UTC)
@@ -86,13 +60,13 @@ def reconcile_owntracks(
         else list_source_raw(repository, source, prefix)
     )
     raw_ids = {raw.logical_key for raw in refs}
-    loaded_ids = warehouse.location_point_ids()
+    loaded_ids = source.loaded_ids(warehouse)
     missing_before = raw_ids - loaded_ids
     repair_summary = None
     if missing_before and repair_missing:
         summary = run_loader_objects(repository, warehouse, refs, source=source, _deadline=deadline)
         repair_summary = asdict(summary)
-    loaded_ids = warehouse.location_point_ids()
+    loaded_ids = source.loaded_ids(warehouse)
     # A worker may have loaded an upload newer than the initial inventory.
     # Refresh only these candidate orphan IDs, without reconstructing GCS keys.
     if raw_objects is None and loaded_ids - raw_ids:
@@ -103,13 +77,9 @@ def reconcile_owntracks(
         }
     missing, orphaned = raw_ids - loaded_ids, loaded_ids - raw_ids
     failed = int(repair_summary["failed"]) if repair_summary else 0
-    health = source.audit(repository, refs, started_at)
-    missing_relations, failed_queries = check_required_relations(
-        warehouse, source.required_relations
-    )
-    ok = health.ok and not (missing or orphaned or failed or missing_relations or failed_queries)
+    ok = not (missing or orphaned or failed)
     details: dict[str, object] = {
-        **health.details,
+        **source.inventory(refs),
         "source_id": source.source_id,
         "stream": source.stream,
         "missing_before_repair": len(missing_before),
@@ -119,8 +89,6 @@ def reconcile_owntracks(
         "live_loaded_object_count": len(raw_ids & loaded_ids),
         "live_unloaded_object_count": len(missing),
         "orphaned_loaded_object_count": len(orphaned),
-        "missing_relations": list(missing_relations),
-        "failed_relation_queries": list(failed_queries),
     }
     return ReconciliationResult(
         run_id=str(uuid.uuid4()),
@@ -132,7 +100,5 @@ def reconcile_owntracks(
         missing_object_count=len(missing),
         failed_object_count=failed,
         orphaned_loaded_object_count=len(orphaned),
-        missing_relations=missing_relations,
-        failed_relation_queries=failed_queries,
         details=details,
     )

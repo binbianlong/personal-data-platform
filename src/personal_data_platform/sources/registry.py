@@ -1,47 +1,38 @@
-"""Explicit composition of the source and stream adapters available at runtime."""
+"""Every data source the platform runs; connecting a new one means adding its class here."""
 
 from __future__ import annotations
 
 from collections.abc import Callable
 
-from .contracts import SourceAdapter
+from .contracts import Source
+from .fitbit.adapter import FitbitSource
 from .iphone_screen_time.adapter import IPhoneScreenTimeSource
 from .mac_screen_time.adapter import MacScreenTimeSource
 from .owntracks.adapter import OwnTracksSource
 
-_SOURCE_FACTORIES: dict[tuple[str, str], Callable[[], SourceAdapter]] = {
-    ("owntracks", "location"): OwnTracksSource,
-    ("iphone_screen_time", "app-in-focus"): IPhoneScreenTimeSource,
-    ("mac_screen_time", "app-usage"): MacScreenTimeSource,
-}
+# The daily job runs the sources in this order.
+_SOURCES: tuple[Callable[[], Source], ...] = (
+    FitbitSource,
+    OwnTracksSource,
+    IPhoneScreenTimeSource,
+    MacScreenTimeSource,
+)
 
 
-def source_ids() -> tuple[str, ...]:
-    """Return the registered sources without creating runtime dependencies."""
-    return tuple(sorted({source_id for source_id, _ in _SOURCE_FACTORIES}))
+def registered_sources() -> tuple[Source, ...]:
+    return tuple(source() for source in _SOURCES)
 
 
-def get_source(source_id: str, stream: str | None = None) -> SourceAdapter:
-    """Resolve one execution scope, requiring a stream when a source has several."""
-    candidates = {key: factory for key, factory in _SOURCE_FACTORIES.items() if key[0] == source_id}
-    if not candidates:
+def get_source(source_id: str, stream: str | None = None) -> Source:
+    source = next((value for value in registered_sources() if value.source_id == source_id), None)
+    if source is None:
         raise ValueError(f"unsupported source: {source_id}")
-    if stream is None:
-        if len(candidates) != 1:
-            raise ValueError(f"source {source_id!r} has multiple streams; specify stream")
-        return next(iter(candidates.values()))()
-    factory = candidates.get((source_id, stream))
-    if factory is None:
+    if stream not in (None, source.stream):
         raise ValueError(f"unsupported stream for source {source_id!r}: {stream}")
-    return factory()
+    return source
 
 
 def get_dbt_selector(source_id: str | None, stream: str | None) -> str:
-    """API-only sources do not participate in the Raw adapter registry."""
     if source_id is None:
         raise ValueError("--stream requires --source")
-    if source_id == "fitbit":
-        if stream not in (None, "health"):
-            raise ValueError(f"unsupported stream for source 'fitbit': {stream}")
-        return "tag:fitbit"
     return get_source(source_id, stream).dbt_selector

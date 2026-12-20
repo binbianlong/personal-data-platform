@@ -29,12 +29,19 @@ def test_independent_configuration_does_not_read_counterpart_settings(
         ("mac_screen_time", "MacScreenTimeSource", "app-usage"),
     ],
 )
-def test_source_adapter_owns_only_its_raw_namespace(source_id, adapter_name, stream):
+def test_source_adapter_accepts_only_its_own_raw_keys(source_id, adapter_name, stream):
     assert importlib.util.find_spec(f"personal_data_platform.sources.{source_id}") is not None
     adapter = getattr(
         importlib.import_module(f"personal_data_platform.sources.{source_id}.adapter"), adapter_name
     )()
     assert adapter.source_id == source_id
     assert adapter.stream == stream
-    assert adapter.raw_prefixes == (f"raw/{source_id}/v2/",)
-    assert adapter.monitor_name == source_id + "_reconciliation"
+    key = (
+        f"raw/{source_id}/v2/{'a' * 64}/{stream}/{'b' * 64}/"
+        f"20260827T010203456789Z/{'c' * 64}.segb.gz"
+    )
+    adapter.validate_raw_key(key)
+    (counterpart,) = {"iphone_screen_time", "mac_screen_time"} - {source_id}
+    for foreign in (key.replace(source_id, counterpart), key.replace("/v2/", "/v3/")):
+        with pytest.raises(ValueError, match="invalid Screen Time"):
+            adapter.validate_raw_key(foreign)

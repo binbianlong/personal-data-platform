@@ -26,7 +26,6 @@ from personal_data_platform.raw.models import RawObject
 
 SOURCE_ID = "iphone_screen_time"
 APP_IN_FOCUS_STREAM = "app-in-focus"
-RAW_PREFIX = "raw/iphone_screen_time/v2"
 
 
 def ScreenTimeRawIdentity(

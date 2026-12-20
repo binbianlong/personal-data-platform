@@ -6,6 +6,8 @@ from contextlib import closing
 import pytest
 from fastapi.testclient import TestClient
 
+from personal_data_platform.sources.fitbit.lease import acquire_fitbit_lease
+from personal_data_platform.sources.owntracks.motherduck import location_point_ids
 from personal_data_platform.sources.registry import get_source
 from personal_data_platform.storage.motherduck import Warehouse, WarehouseConfig, connect
 from tests.integration.owntracks.test_owntracks_ingestion import RawStore
@@ -149,7 +151,7 @@ def test_worker_commits_before_ack_and_redelivery_has_one_row(tmp_path):
         assert client.post("/notifications/owntracks", json=notification(store)).status_code == 204
         with closing(factory()) as warehouse:
             assert warehouse.query_value("SELECT count(*) FROM base.location_point") == 1
-            assert len(warehouse.location_point_ids()) == 1
+            assert len(location_point_ids(warehouse)) == 1
             assert warehouse.query_value("SELECT count(*) FROM ops.job_lock") == 0
 
 
@@ -171,7 +173,7 @@ def test_worker_rejects_mismatched_storage_metadata_without_writing(tmp_path, fi
 def test_worker_commits_while_fitbit_holds_the_lease(tmp_path):
     store, _, client, factory = setup_worker(tmp_path)
     with closing(factory()) as warehouse:
-        assert warehouse.acquire_fitbit_lease("daily", lease_seconds=7500)
+        assert acquire_fitbit_lease(warehouse, "daily", lease_seconds=7500)
     assert client.post("/notifications/owntracks", json=notification(store)).status_code == 204
     with closing(factory()) as warehouse:
         assert warehouse.query_value("SELECT owner_id FROM ops.job_lock") == "daily"

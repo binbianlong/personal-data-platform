@@ -16,8 +16,6 @@ from personal_data_platform.sources.iphone_screen_time.raw import (
     decode_segment_envelope,
 )
 from personal_data_platform.sources.iphone_screen_time.runtime import load_pending
-from personal_data_platform.sources.iphone_screen_time.storage import LocalRepository
-from personal_data_platform.sources.registry import get_source
 from tests.screen_time_helpers import ScreenTimeWarehouse, event, segb
 
 SECRET = b"x" * 32
@@ -37,7 +35,6 @@ def _collector(tmp_path):
     remote = tmp_path / "remote" / "phone"
     remote.mkdir(parents=True)
     state = CollectorState(tmp_path / "collector.db", source_id="iphone_screen_time")
-    repo = LocalRepository(state=state, source=get_source("iphone_screen_time"))
     collector = ScreenTimeCollector(
         source=BiomeScreenTimeSource(sync_db_path=sync, remote_dir=remote.parent),
         state=state,
@@ -45,11 +42,11 @@ def _collector(tmp_path):
         allowed_device_keys=frozenset({build_device_key(SECRET, "phone")}),
         clock=lambda: NOW,
     )
-    return collector, state, repo, remote
+    return collector, state, remote
 
 
 def test_a_b_a_and_unchanged_snapshot_are_durable_and_idempotent(tmp_path):
-    collector, state, repo, remote = _collector(tmp_path)
+    collector, state, remote = _collector(tmp_path)
     wh = ScreenTimeWarehouse()
     wh.migrate()
     keys = []
@@ -60,7 +57,6 @@ def test_a_b_a_and_unchanged_snapshot_are_durable_and_idempotent(tmp_path):
             keys.append(state.pending()[0].identity.object_key)
             load_pending(state, wh)
             assert state.pending() == []
-            assert len(list(repo.list_raw("raw/iphone_screen_time/v2/"))) == 0
         assert len(set(keys)) == 3
         assert (
             collector.collect_once(parser_version=IPhoneScreenTimeSource.parser_version).skipped
@@ -73,7 +69,7 @@ def test_a_b_a_and_unchanged_snapshot_are_durable_and_idempotent(tmp_path):
 
 
 def test_repeated_scans_keep_every_changed_pending_snapshot_until_load(tmp_path):
-    collector, state, repo, remote = _collector(tmp_path)
+    collector, state, remote = _collector(tmp_path)
     (remote / "100").write_bytes(segb(event("a"))[0])
     collector.collect_once(parser_version=IPhoneScreenTimeSource.parser_version)
     original = state.pending()[0]
@@ -83,11 +79,10 @@ def test_repeated_scans_keep_every_changed_pending_snapshot_until_load(tmp_path)
     collector.collect_once(parser_version=IPhoneScreenTimeSource.parser_version)
     assert len(state.pending()) == 2
     assert state.pending()[0].compressed_payload == original.compressed_payload
-    assert repo.get_raw(original.identity.object_key, generation=1) == original.compressed_payload
 
 
 def test_collector_ignores_tombstone_files(tmp_path):
-    collector, state, _, remote = _collector(tmp_path)
+    collector, state, remote = _collector(tmp_path)
     (remote / "100").write_bytes(segb(event("app.current"))[0])
     tombstones = remote / "tombstone"
     tombstones.mkdir()
@@ -100,7 +95,7 @@ def test_collector_ignores_tombstone_files(tmp_path):
 
 
 def test_crc_valid_unsupported_payload_remains_pending_for_parser_recovery(tmp_path):
-    collector, state, repo, remote = _collector(tmp_path)
+    collector, state, remote = _collector(tmp_path)
     body = segb(event("unknown-schema") + b"\xf3\x01")[0]
     (remote / "100").write_bytes(body)
     assert (
@@ -114,18 +109,14 @@ def test_crc_valid_unsupported_payload_remains_pending_for_parser_recovery(tmp_p
         with pytest.raises(RawDecodeError):
             load_pending(state, wh)
         assert [p.identity.object_key for p in state.pending()] == [pending.identity.object_key]
-        assert (
-            decode_segment_envelope(
-                gzip.decompress(repo.get_raw(pending.identity.object_key, generation=1))
-            )[0]
-            == body
-        )
+        saved = gzip.decompress(state.pending()[0].compressed_payload)
+        assert decode_segment_envelope(saved)[0] == body
     finally:
         wh.close()
 
 
 def test_competing_local_collector_preserves_pending(tmp_path):
-    collector, state, _, remote = _collector(tmp_path)
+    collector, state, remote = _collector(tmp_path)
     (remote / "100").write_bytes(segb(event("a"))[0])
     collector.collect_once(parser_version=IPhoneScreenTimeSource.parser_version)
     wh = ScreenTimeWarehouse()
@@ -142,7 +133,7 @@ def test_competing_local_collector_preserves_pending(tmp_path):
 
 
 def test_removed_source_file_keeps_historical_events_and_refs(tmp_path):
-    collector, state, repo, remote = _collector(tmp_path)
+    collector, state, remote = _collector(tmp_path)
     (remote / "100").write_bytes(segb(event("a"))[0])
     collector.collect_once(parser_version=IPhoneScreenTimeSource.parser_version)
     wh = ScreenTimeWarehouse()
@@ -157,7 +148,7 @@ def test_removed_source_file_keeps_historical_events_and_refs(tmp_path):
     ]
     with state._connect() as db:
         assert db.execute("SELECT * FROM event_reference").fetchall() == refs
-    assert list(repo.list_raw("raw/iphone_screen_time/v2/")) == []
+    assert state.pending() == []
     wh.close()
 
 
@@ -165,7 +156,7 @@ def test_removed_source_file_keeps_historical_events_and_refs(tmp_path):
     "body", [b"SEGB", segb(event("a"), crc=0)[0], segb(event("a"), state=2)[0]]
 )
 def test_invalid_snapshot_does_not_replace_valid_raw_or_advance_scan(tmp_path, body):
-    collector, state, repo, remote = _collector(tmp_path)
+    collector, state, remote = _collector(tmp_path)
     (remote / "100").write_bytes(segb(event("valid"))[0])
     collector.collect_once(parser_version=IPhoneScreenTimeSource.parser_version)
     original = state.pending()[0]
@@ -173,12 +164,11 @@ def test_invalid_snapshot_does_not_replace_valid_raw_or_advance_scan(tmp_path, b
     assert (
         collector.collect_once(parser_version=IPhoneScreenTimeSource.parser_version).deferred == 1
     )
-    assert len(state.pending()) == 1
-    assert repo.get_raw(original.identity.object_key, generation=1) == original.compressed_payload
+    assert [p.compressed_payload for p in state.pending()] == [original.compressed_payload]
 
 
 def test_old_event_time_is_not_a_watermark(tmp_path):
-    collector, state, _, remote = _collector(tmp_path)
+    collector, state, remote = _collector(tmp_path)
     (remote / "200").write_bytes(segb(event("newer", timestamp=100))[0])
     collector.collect_once(parser_version=IPhoneScreenTimeSource.parser_version)
     (remote / "100").write_bytes(segb(event("late", timestamp=10))[0])
@@ -187,7 +177,7 @@ def test_old_event_time_is_not_a_watermark(tmp_path):
 
 
 def test_non_allowlisted_device_is_not_collected(tmp_path):
-    collector, state, _, _ = _collector(tmp_path)
+    collector, state, _ = _collector(tmp_path)
     other = tmp_path / "remote" / "other"
     other.mkdir()
     (other / "100").write_bytes(segb(event("other"))[0])
@@ -196,7 +186,7 @@ def test_non_allowlisted_device_is_not_collected(tmp_path):
 
 
 def test_non_numeric_segment_is_a_scan_failure(tmp_path):
-    collector, state, _, remote = _collector(tmp_path)
+    collector, state, remote = _collector(tmp_path)
     (remote / "unknown").write_bytes(segb(event("a"))[0])
     with pytest.raises(CollectorSourceError, match="non-numeric"):
         collector.collect_once(parser_version=IPhoneScreenTimeSource.parser_version)

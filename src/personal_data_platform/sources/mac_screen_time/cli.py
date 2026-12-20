@@ -15,6 +15,7 @@ from personal_data_platform.sources.mac_screen_time.config import CollectorConfi
 
 
 def configure(parser: argparse.ArgumentParser) -> None:
+    parser.set_defaults(run=run)
     source_commands = parser.add_subparsers(dest="source_command", required=True)
     source_commands.add_parser("devices", help="list pseudonymized Screen Time devices")
     source_commands.add_parser("doctor", help="diagnose collector configuration and access")

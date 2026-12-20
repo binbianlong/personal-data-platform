@@ -1,4 +1,4 @@
-"""Source event statements executed inside the warehouse transaction."""
+"""Screen Time event persistence shared by the iPhone and Mac sources."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING, Protocol
 
 from personal_data_platform.raw.models import RawObject
+from personal_data_platform.storage.warehouse import Warehouse
 
 from .models import ParsedScreenTimeRecord
 
@@ -15,12 +16,37 @@ if TYPE_CHECKING:
 
 class BiomeBatch(Protocol):
     @property
+    def parser_version(self) -> str: ...
+    @property
     def segment_kind(self) -> str | None: ...
     @property
     def records(self) -> Sequence[ParsedScreenTimeRecord]: ...
 
 
 EVENT_COLUMNS = ("event_key", "device_key", "bundle_id", "event_at", "state", "is_valid")
+
+
+def _event_table(source_id: str) -> str:
+    if source_id not in {"iphone_screen_time", "mac_screen_time"}:
+        raise ValueError(f"unsupported Screen Time source: {source_id}")
+    return f"base.{source_id}_event"
+
+
+def has_events(warehouse: Warehouse, *, source_id: str) -> bool:
+    table = _event_table(source_id)
+    return bool(warehouse.query_value(f"SELECT EXISTS (SELECT 1 FROM {table})"))
+
+
+def commit_snapshot(
+    warehouse: Warehouse,
+    raw: RawObject,
+    batch: BiomeBatch,
+    *,
+    invalidated_event_keys: Sequence[str],
+    deadline: float,
+) -> int:
+    with warehouse.transaction("source write", deadline=deadline) as connection:
+        return write_state(connection, raw, batch, invalidated_event_keys=invalidated_event_keys)
 
 
 def adopted_records(batch: BiomeBatch) -> list[ParsedScreenTimeRecord]:
@@ -56,15 +82,12 @@ def write_state(
     raw: RawObject,
     batch: BiomeBatch,
     *,
-    source_id: str,
     invalidated_event_keys: Sequence[str] = (),
 ) -> int:
-    if source_id not in {"iphone_screen_time", "mac_screen_time"} or raw.source_id != source_id:
-        raise ValueError("invalid Screen Time source")
+    table = _event_table(raw.source_id)
     if batch.segment_kind == "tombstones":
         return 0
     records = adopted_records(batch)
-    table = f"base.{source_id}_event"
     count = 0
     adopted = {r.event_key for r in records}
     invalidated = sorted(set(invalidated_event_keys) - adopted)
