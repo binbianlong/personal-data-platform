@@ -6,14 +6,14 @@ import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 
-from personal_data_platform.raw.models import RawObject
-from personal_data_platform.sources.contracts import (
+from personal_data_platform.raw.contracts import (
     RawRepository,
-    RawSource,
     list_source_raw,
     selected_prefixes,
     validate_observations,
 )
+from personal_data_platform.raw.models import RawObject
+from personal_data_platform.sources.contracts import RawSource
 from personal_data_platform.storage.warehouse import Warehouse
 
 from .job import run_loader_objects

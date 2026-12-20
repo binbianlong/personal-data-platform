@@ -11,14 +11,14 @@ from dataclasses import dataclass
 from personal_data_platform.config import RebuildADCConfig, temporary_environment
 from personal_data_platform.dbt_runner import run_dbt
 from personal_data_platform.loader.job import run_loader
-from personal_data_platform.raw.models import RawObject
-from personal_data_platform.sources.contracts import (
+from personal_data_platform.raw.contracts import (
     RawRepository,
-    RawSource,
     list_source_raw,
     selected_prefixes,
     validate_observations,
 )
+from personal_data_platform.raw.models import RawObject
+from personal_data_platform.sources.contracts import RawSource
 from personal_data_platform.sources.owntracks.adapter import OwnTracksSource
 from personal_data_platform.storage.factory import WarehouseConfig, open_warehouse
 from personal_data_platform.storage.warehouse import Warehouse

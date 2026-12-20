@@ -7,7 +7,6 @@ from personal_data_platform.biome.collector_state import CollectorState
 from personal_data_platform.biome.raw import encode_segment_envelope
 from personal_data_platform.loader.models import RawDecodeError
 from personal_data_platform.sources.iphone_screen_time.adapter import IPhoneScreenTimeSource
-from personal_data_platform.sources.iphone_screen_time.runtime import load_pending
 from tests.screen_time_helpers import NOW, ScreenTimeWarehouse, event, segb
 
 
@@ -34,7 +33,7 @@ def test_crash_retry_keeps_bytes_and_oldest_pending_prevents_overtake(tmp_path, 
             state, "mark_loaded", lambda *a, **k: (_ for _ in ()).throw(OSError("ack lost"))
         )
     with pytest.raises(OSError):
-        load_pending(state, warehouse)
+        runtime.load_pending(state, warehouse, source=IPhoneScreenTimeSource())
     assert [p.identity for p in state.pending()] == [first.identity, second.identity]
     assert state.pending()[0].compressed_payload == first.compressed_payload
     assert warehouse.query_rows("SELECT bundle_id FROM base.iphone_screen_time_event") == (
@@ -44,7 +43,7 @@ def test_crash_retry_keeps_bytes_and_oldest_pending_prevents_overtake(tmp_path, 
     if stage == "ack":
         monkeypatch.setattr(state, "mark_loaded", original)
     warehouse = ScreenTimeWarehouse(tmp_path / "warehouse.duckdb")
-    load_pending(state, warehouse)
+    runtime.load_pending(state, warehouse, source=IPhoneScreenTimeSource())
     assert state.pending() == []
     assert warehouse.query_rows(
         "SELECT bundle_id, is_valid FROM base.iphone_screen_time_event ORDER BY bundle_id"
@@ -74,11 +73,11 @@ def test_lost_local_state_with_existing_base_requires_bootstrap(tmp_path):
     warehouse = ScreenTimeWarehouse()
     original = CollectorState(tmp_path / "original.db", source_id="iphone_screen_time")
     prepare(original)
-    load_pending(original, warehouse)
+    runtime.load_pending(original, warehouse, source=IPhoneScreenTimeSource())
     lost = CollectorState(tmp_path / "lost.db", source_id="iphone_screen_time")
     prepare(lost, "new")
     with pytest.raises(RuntimeError, match="bootstrap"):
-        load_pending(lost, warehouse)
+        runtime.load_pending(lost, warehouse, source=IPhoneScreenTimeSource())
     assert warehouse.query_rows("SELECT bundle_id FROM base.iphone_screen_time_event") == [
         ("first",)
     ]

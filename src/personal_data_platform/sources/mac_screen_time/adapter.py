@@ -1,71 +1,59 @@
-"""Screen Time source contract; the collector on the Mac saves its own events."""
+"""Mac Screen Time: the AppUsage segments of this Mac itself."""
 
 from __future__ import annotations
 
-from datetime import datetime
+import argparse
+import json
+from pathlib import Path
 
-from personal_data_platform.raw.models import RawObject
-from personal_data_platform.sources.contracts import Commands, DailyResult, DailyRun
+from personal_data_platform.biome.parser import UNIX_TO_CF_SECONDS, DecodedScreenTimeEvent
+from personal_data_platform.biome.source import ScreenTimeSource
+from personal_data_platform.sources.contracts import Commands
 
-from .batch import MacScreenTimeBatch
-from .parser import PARSER_VERSION, parse_segb_bytes
-from .raw import (
-    APP_USAGE_STREAM,
-    RAW_SCHEMA_VERSION,
-    decode_segment_envelope,
-    parse_raw_object_key,
-    validate_raw_object_key,
-)
+from .collector import APP_USAGE_STREAM, BiomeMacAppUsageSource
+from .payloads import decode_mac_app_usage_payload
 
 
-class MacScreenTimeSource:
-    """Read stored Screen Time observations into events."""
-
+class MacScreenTimeSource(ScreenTimeSource):
     source_id = "mac_screen_time"
     stream = APP_USAGE_STREAM
-    schema_versions: tuple[int, ...] = (RAW_SCHEMA_VERSION,)
-    parser_version = PARSER_VERSION
+    parser_version = "app-usage-v1"
+    dbt_selector = "tag:mac_screen_time"
     required_relations: tuple[str, ...] = (
         "base.mac_screen_time_event",
         "marts.mac_screen_time_interval",
         "marts.daily_mac_screen_time_total",
     )
-    dbt_selector = "tag:mac_screen_time"
+    label = "Mac"
+    directory_setting = "APP_USAGE_LOCAL_DIR"
+    default_directory = "Biome/streams/restricted/ScreenTime.AppUsage/local"
+    device_setting = "DEVICE_KEY"
+    allows_several_devices = False
 
-    def add_command(self, commands: Commands) -> None:
-        from .cli import configure
+    def segment_source(self, sync_db_path: Path, directory: Path) -> BiomeMacAppUsageSource:
+        return BiomeMacAppUsageSource(sync_db_path=sync_db_path, local_dir=directory)
 
-        configure(commands.add_parser("mac-screen-time", help="collect Mac Screen Time"))
-
-    def run_daily(self, run: DailyRun) -> DailyResult:
-        """Leave delivery to the collector, whose own logs show whether it is running."""
-        return DailyResult("succeeded", {"collector_liveness": "local_logs"})
-
-    def validate_raw_key(self, key: str) -> None:
-        validate_raw_object_key(key)
-
-    def parse_raw_key(
-        self, key: str, *, storage_created_at: datetime, storage_generation: int
-    ) -> RawObject:
-        self.validate_raw_key(key)
-        return parse_raw_object_key(
-            key,
-            storage_created_at=storage_created_at,
-            storage_generation=storage_generation,
+    def decode_event(self, payload: bytes) -> DecodedScreenTimeEvent:
+        decoded = decode_mac_app_usage_payload(payload)
+        return DecodedScreenTimeEvent(
+            in_foreground=decoded["in_foreground"],
+            cf_absolute_time=decoded["unix_time"] - UNIX_TO_CF_SECONDS,
+            event_at=decoded["event_at"],
+            bundle_id=decoded["bundle_id"],
+            unknown_field_count=decoded["unknown_field_count"],
         )
 
-    def decode(self, raw: RawObject, payload: bytes) -> MacScreenTimeBatch:
-        if (
-            raw.source_id != self.source_id
-            or raw.stream != self.stream
-            or raw.schema_version not in self.schema_versions
-        ):
-            raise ValueError("Raw source, stream or schema version does not match Screen Time")
-        self.validate_raw_key(raw.key)
-        payload, kind = decode_segment_envelope(payload)
-        records = [] if kind == "tombstones" else parse_segb_bytes(raw, payload, segment_kind=kind)
-        return MacScreenTimeBatch(
-            records,
-            segment_kind=kind,
-            parser_version_override=self.parser_version,
+    def add_extra_commands(self, commands: Commands) -> None:
+        inspect = commands.add_parser(
+            "inspect-mac", help="inspect completed local Mac AppUsage segments without saving them"
         )
+        inspect.set_defaults(run=_run_inspect)
+        inspect.add_argument("--directory", type=Path)
+
+
+def _run_inspect(args: argparse.Namespace) -> int:
+    from .mac_inspection import inspect_mac_directory
+
+    directory = args.directory or Path.home() / "Library" / MacScreenTimeSource.default_directory
+    print(json.dumps(inspect_mac_directory(directory), ensure_ascii=False, sort_keys=True))
+    return 0

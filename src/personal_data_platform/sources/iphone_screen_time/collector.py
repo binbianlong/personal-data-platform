@@ -13,7 +13,7 @@ from personal_data_platform.biome.collector import (
     list_segment_files,
 )
 
-from .raw import APP_IN_FOCUS_STREAM
+APP_IN_FOCUS_STREAM = "app-in-focus"
 
 
 class BiomeScreenTimeSource:

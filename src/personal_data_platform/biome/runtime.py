@@ -9,29 +9,15 @@ import time
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import Protocol
 
-from personal_data_platform.raw.models import RawObject
 from personal_data_platform.storage.factory import WarehouseConfig, open_warehouse
 from personal_data_platform.storage.warehouse import Warehouse
 
 from .collector import CollectionStats, CollectorSourceError, ScreenTimeCollector
 from .collector_state import CollectorState
-from .motherduck import BiomeBatch, adopted_records, commit_snapshot, has_events
-
-
-class ScreenTimeSource(Protocol):
-    """What collection and delivery need from the iPhone or Mac source."""
-
-    source_id: str
-    stream: str
-    parser_version: str
-
-    def parse_raw_key(
-        self, key: str, *, storage_created_at: datetime, storage_generation: int
-    ) -> RawObject: ...
-
-    def decode(self, raw: RawObject, payload: bytes) -> BiomeBatch: ...
+from .config import CollectorSettings, read_pseudonym_key, read_warehouse_config
+from .motherduck import adopted_records, commit_snapshot, has_events
+from .source import ScreenTimeSource
 
 
 def _ensure_initialized(state: CollectorState, warehouse: Warehouse) -> None:
@@ -44,6 +30,27 @@ def _ensure_initialized(state: CollectorState, warehouse: Warehouse) -> None:
                 "Screen Time local reference bootstrap must be verified before collection"
             )
         connection.execute("PRAGMA user_version = 1")
+
+
+def run_collector(source: ScreenTimeSource, *, watch: bool) -> int:
+    """Collect one source with its own settings, state and credentials."""
+    pseudonym_key = read_pseudonym_key(source)
+    settings = CollectorSettings.from_env(source)
+    state = CollectorState(settings.state_db_path, source_id=source.source_id)
+    collector = ScreenTimeCollector(
+        source=source.segment_source(settings.sync_db_path, settings.segment_directory),
+        state=state,
+        pseudonym_key=pseudonym_key,
+        allowed_device_keys=settings.device_keys,
+    )
+    return collect(
+        collector,
+        state,
+        source=source,
+        warehouse_config=lambda: read_warehouse_config(source),
+        poll_seconds=settings.poll_seconds,
+        watch=watch,
+    )
 
 
 def collect(

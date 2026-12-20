@@ -52,7 +52,9 @@ Screen Timeの送信完了bytesは残さず、元ファイルの消失だけでb
 ## Sourceの分離
 
 `iphone_screen_time`と`mac_screen_time`は別の取得処理・設定・SQLite・base table・LaunchAgentを持つ。
-`biome/`はSEGB、envelope、疑似化、pending state、収集engineの共通処理を持つ。
+コードは`biome/`で共有し、状態は共有しない。環境変数、Keychain、SQLite、LaunchAgentの名前はsource IDから決まる。
+`biome/`はSEGB、envelope、疑似化、pending state、収集engineに加え、CLI、設定の読込、LaunchAgentの生成を持つ。
+`sources/`の各フォルダに置くのは、端末とファイルの探し方、payloadの解読、設定名の違いだけである。
 片方の取得・送信失敗は他方のローカル状態を変更しない。各Collectorは自分のSQLiteのローカルロックを取得し、収集・DBへの送信・送信済み記録を順に行う。
 
 全sourceを`sources/registry.py`に登録する。CLI、`pdp dbt --source`、日次Jobはこの一覧を参照し、source名を個別に持たない。日次Jobは登録順に実行する。

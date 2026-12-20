@@ -5,16 +5,18 @@ from datetime import UTC, datetime
 
 import pytest
 
-from personal_data_platform.sources.iphone_screen_time.raw import (
-    APP_IN_FOCUS_STREAM,
+from personal_data_platform.biome.raw import (
     ScreenTimeRawIdentity,
     build_device_key,
     build_segment_key,
+    decode_segment_envelope,
+    encode_segment_envelope,
     gzip_raw_bytes,
-    parse_raw_object_key,
     sha256_hex,
 )
+from personal_data_platform.sources.iphone_screen_time.adapter import IPhoneScreenTimeSource
 
+SOURCE = IPhoneScreenTimeSource()
 SECRET = bytes.fromhex("11" * 32)
 OBSERVED_AT = datetime(2026, 8, 27, 1, 2, 3, 456789, tzinfo=UTC)
 
@@ -29,8 +31,9 @@ def test_raw_identity_uses_hmac_keys_and_hashes_uncompressed_bytes() -> None:
         relative_path="segment-001",
     )
     identity = ScreenTimeRawIdentity(
+        source_id=SOURCE.source_id,
         device_key=device_key,
-        stream=APP_IN_FOCUS_STREAM,
+        stream=SOURCE.stream,
         segment_key=segment_key,
         observed_at=OBSERVED_AT,
         sha256=sha256_hex(raw_bytes),
@@ -70,14 +73,15 @@ def test_segment_hmac_is_scoped_by_device_stream_and_relative_path() -> None:
 
 def test_parse_raw_object_key_round_trips_identity() -> None:
     identity = ScreenTimeRawIdentity(
+        source_id=SOURCE.source_id,
         device_key="a" * 64,
-        stream=APP_IN_FOCUS_STREAM,
+        stream=SOURCE.stream,
         segment_key="b" * 64,
         observed_at=OBSERVED_AT,
         sha256="c" * 64,
     )
 
-    parsed = parse_raw_object_key(
+    parsed = SOURCE.parse_raw_key(
         identity.object_key,
         storage_created_at=OBSERVED_AT,
         storage_generation=7,
@@ -111,14 +115,15 @@ def test_parse_raw_object_key_round_trips_identity() -> None:
 )
 def test_parse_raw_object_key_rejects_noncanonical_keys(key: str) -> None:
     with pytest.raises(ValueError, match="invalid Screen Time Raw object key"):
-        parse_raw_object_key(key, storage_created_at=OBSERVED_AT, storage_generation=1)
+        SOURCE.parse_raw_key(key, storage_created_at=OBSERVED_AT, storage_generation=1)
 
 
 def test_raw_identity_rejects_naive_observation_time() -> None:
     with pytest.raises(ValueError, match="timezone-aware"):
         ScreenTimeRawIdentity(
+            source_id=SOURCE.source_id,
             device_key="a" * 64,
-            stream=APP_IN_FOCUS_STREAM,
+            stream=SOURCE.stream,
             segment_key="b" * 64,
             observed_at=datetime(2026, 8, 27),
             sha256="c" * 64,
@@ -126,21 +131,17 @@ def test_raw_identity_rejects_naive_observation_time() -> None:
 
 
 def test_envelope_preserves_source_bytes_and_round_trips_key() -> None:
-    from personal_data_platform.sources.iphone_screen_time.raw import (
-        decode_segment_envelope,
-        encode_segment_envelope,
-    )
-
     payload = encode_segment_envelope(b"SEGB-source-bytes")
     assert decode_segment_envelope(payload) == (b"SEGB-source-bytes", "events")
     identity = ScreenTimeRawIdentity(
+        source_id=SOURCE.source_id,
         device_key="a" * 64,
-        stream="app-in-focus",
+        stream=SOURCE.stream,
         segment_key="b" * 64,
         observed_at=datetime(2026, 9, 13, tzinfo=UTC),
         sha256=sha256_hex(payload),
     )
-    parsed = parse_raw_object_key(
+    parsed = SOURCE.parse_raw_key(
         identity.object_key, storage_created_at=identity.observed_at, storage_generation=1
     )
     assert parsed.schema_version == 2
@@ -149,15 +150,11 @@ def test_envelope_preserves_source_bytes_and_round_trips_key() -> None:
 
 @pytest.mark.parametrize("payload", [b"", b"SEGB", b"PDPST\x02\0\0\0\xff{}"])
 def test_envelope_rejects_truncated_envelopes(payload) -> None:
-    from personal_data_platform.sources.iphone_screen_time.raw import decode_segment_envelope
-
     with pytest.raises(ValueError):
         decode_segment_envelope(payload)
 
 
 def test_envelope_reads_stored_payloads_without_using_extra_metadata() -> None:
-    from personal_data_platform.sources.iphone_screen_time.raw import decode_segment_envelope
-
     metadata = json.dumps({"source_segment_name": "123", "segment_kind": "events"}).encode()
     body = b"SEGB-source-bytes"
     payload = b"PDPST\x02" + struct.pack(">I", len(metadata)) + metadata + body

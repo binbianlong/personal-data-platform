@@ -6,15 +6,16 @@ from datetime import UTC, datetime
 import pytest
 
 from personal_data_platform.biome.models import PayloadDecodeError
-from personal_data_platform.sources.mac_screen_time.payloads import decode_mac_app_usage_payload
-from personal_data_platform.sources.mac_screen_time.raw import (
+from personal_data_platform.biome.raw import (
     ScreenTimeRawIdentity,
     encode_segment_envelope,
-    parse_raw_object_key,
     sha256_hex,
 )
-from personal_data_platform.sources.registry import get_source
+from personal_data_platform.sources.mac_screen_time.adapter import MacScreenTimeSource
+from personal_data_platform.sources.mac_screen_time.payloads import decode_mac_app_usage_payload
 from tests.screen_time_helpers import NOW, segb, text_field, tombstone, varint
+
+SOURCE = MacScreenTimeSource()
 
 
 def _payload(*, start: int = 1, timestamp: float = 1_789_000_000.5) -> bytes:
@@ -30,19 +31,20 @@ def _payload(*, start: int = 1, timestamp: float = 1_789_000_000.5) -> bytes:
 
 def _raw(payload: bytes):
     identity = ScreenTimeRawIdentity(
+        source_id="mac_screen_time",
         device_key="b" * 64,
         stream="app-usage",
         segment_key="c" * 64,
         observed_at=NOW,
         sha256=sha256_hex(payload),
     )
-    return parse_raw_object_key(identity.object_key, storage_created_at=NOW, storage_generation=1)
+    return SOURCE.parse_raw_key(identity.object_key, storage_created_at=NOW, storage_generation=1)
 
 
 def _decode(payload: bytes, *, kind: str = "events", state: int = 1, crc: int | None = None):
     segment, _ = segb(payload, state=state, crc=crc)
     envelope = encode_segment_envelope(segment, kind=kind)
-    return get_source("mac_screen_time", "app-usage").decode(_raw(envelope), envelope)
+    return SOURCE.decode(_raw(envelope), envelope)
 
 
 def test_app_usage_events_use_unix_time_and_a_distinct_parser_version() -> None:
@@ -103,7 +105,7 @@ def test_empty_mac_segment_records_its_own_parser_version() -> None:
     # A header with zero entries is a complete SEGB v2 file.
     empty_segment = struct.pack("<4sid16s", b"SEGB", 0, 0.0, b"\0" * 16)
     envelope = encode_segment_envelope(empty_segment)
-    batch = get_source("mac_screen_time", "app-usage").decode(_raw(envelope), envelope)
+    batch = SOURCE.decode(_raw(envelope), envelope)
 
-    assert batch.record_count == 0
+    assert batch.records == []
     assert batch.parser_version == "app-usage-v1"

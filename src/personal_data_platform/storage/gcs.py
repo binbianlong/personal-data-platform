@@ -10,8 +10,8 @@ from google.api_core.exceptions import PreconditionFailed
 from google.cloud.storage.retry import DEFAULT_RETRY_IF_GENERATION_SPECIFIED
 
 from personal_data_platform.config import GCSConfig
+from personal_data_platform.raw.contracts import RawCodec, selected_prefixes
 from personal_data_platform.raw.models import RawObject
-from personal_data_platform.sources.contracts import RawCodec, selected_prefixes
 
 from .gcs_types import GCSBlob, GCSClient
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -39,6 +40,15 @@ class ParsedScreenTimeRecord:
     record_kind: str = "event"
     payload_length: int = 0
     record_timestamp_cocoa: float | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ScreenTimeBatch:
+    """Every record decoded from one segment observation."""
+
+    records: Sequence[ParsedScreenTimeRecord]
+    parser_version: str
+    segment_kind: str | None = None
 
 
 class SegmentDecodeError(RawDecodeError):

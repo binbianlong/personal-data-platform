@@ -5,13 +5,9 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime
 
+from personal_data_platform.raw.contracts import RawRepository
 from personal_data_platform.raw.models import RawObject
-from personal_data_platform.sources.contracts import (
-    Commands,
-    DailyResult,
-    DailyRun,
-    RawRepository,
-)
+from personal_data_platform.sources.contracts import Commands, DailyResult, DailyRun
 from personal_data_platform.storage.warehouse import Warehouse
 
 from .batch import OwnTracksBatch

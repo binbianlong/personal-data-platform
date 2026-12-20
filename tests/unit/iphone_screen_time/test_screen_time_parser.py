@@ -3,23 +3,27 @@ from __future__ import annotations
 import hashlib
 import struct
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from types import SimpleNamespace
 
 import pytest
 
+from personal_data_platform.biome import parser
 from personal_data_platform.biome.models import PayloadDecodeError
 from personal_data_platform.biome.parser import event_key
+from personal_data_platform.biome.raw import ScreenTimeRawIdentity
 from personal_data_platform.raw.models import RawObject
-from personal_data_platform.sources.iphone_screen_time.parser import (
-    parse_segb_records,
-)
+from personal_data_platform.sources.iphone_screen_time.adapter import IPhoneScreenTimeSource
 from personal_data_platform.sources.iphone_screen_time.payloads import (
     CF_ABSOLUTE_TIME_EPOCH,
     decode_app_in_focus_payload,
 )
-from personal_data_platform.sources.iphone_screen_time.raw import (
-    ScreenTimeRawIdentity,
-    parse_raw_object_key,
+
+SOURCE = IPhoneScreenTimeSource()
+parse_segb_records = partial(
+    parser.parse_segb_records,
+    decode_event=SOURCE.decode_event,
+    parser_version=SOURCE.parser_version,
 )
 
 
@@ -62,13 +66,14 @@ def _payload(*, foreground: int = 1, timestamp: float = 10.5) -> bytes:
 
 def _raw() -> RawObject:
     identity = ScreenTimeRawIdentity(
+        source_id="iphone_screen_time",
         device_key="b" * 64,
         stream="app-in-focus",
         segment_key="c" * 64,
         observed_at=datetime(2026, 8, 27, tzinfo=UTC),
         sha256="a" * 64,
     )
-    return parse_raw_object_key(
+    return SOURCE.parse_raw_key(
         identity.object_key,
         storage_created_at=datetime(2026, 8, 27, 1, tzinfo=UTC),
         storage_generation=1,

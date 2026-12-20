@@ -8,18 +8,23 @@ import os
 import sys
 from pathlib import Path
 
-from personal_data_platform.biome.raw import build_device_key
 from personal_data_platform.config import ConfigurationError
-from personal_data_platform.sources.iphone_screen_time import runtime
-from personal_data_platform.sources.iphone_screen_time.config import CollectorConfig
+
+from .config import CollectorSettings, read_pseudonym_key, read_warehouse_config
+from .raw import build_device_key
+from .source import ScreenTimeSource
 
 
-def configure(parser: argparse.ArgumentParser) -> None:
-    parser.set_defaults(run=run)
-    source_commands = parser.add_subparsers(dest="source_command", required=True)
-    source_commands.add_parser("devices", help="list pseudonymized Screen Time devices")
-    source_commands.add_parser("doctor", help="diagnose collector configuration and access")
-    collect = source_commands.add_parser("collect", help="collect Screen Time segments")
+def configure(parser: argparse.ArgumentParser, source: ScreenTimeSource) -> None:
+    commands = parser.add_subparsers(dest="source_command", required=True)
+    devices = commands.add_parser("devices", help="list pseudonymized Screen Time devices")
+    devices.set_defaults(run=lambda _: _run_devices(source))
+    doctor = commands.add_parser("doctor", help="diagnose collector configuration and access")
+    doctor.set_defaults(run=lambda _: _run_doctor(source))
+    source.add_extra_commands(commands)
+
+    collect = commands.add_parser("collect", help="collect Screen Time segments")
+    collect.set_defaults(run=lambda args: _run_collect(source, watch=args.watch))
     collection_mode = collect.add_mutually_exclusive_group(required=True)
     collection_mode.add_argument(
         "--once",
@@ -31,10 +36,12 @@ def configure(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="repeat complete scans at the configured interval",
     )
-    launch_agent = source_commands.add_parser(
+
+    launch_agent = commands.add_parser(
         "launch-agent",
         help="write an unloaded macOS LaunchAgent plist",
     )
+    launch_agent.set_defaults(run=lambda args: _write_launch_agent(source, args))
     launch_agent.add_argument("--output", required=True, type=Path)
     launch_agent.add_argument("--project-root", default=Path.cwd(), type=Path)
     launch_agent.add_argument(
@@ -45,38 +52,27 @@ def configure(parser: argparse.ArgumentParser) -> None:
     launch_agent.add_argument("--log-directory", type=Path)
 
 
-def run(args: argparse.Namespace) -> int:
-    if args.source_command == "devices":
-        return _run_devices()
-    if args.source_command == "doctor":
-        return _run_doctor()
-    if args.source_command == "collect":
-        return runtime.collect(watch=args.watch)
-    if args.source_command == "launch-agent":
-        return _write_launch_agent(
-            output_path=args.output,
-            project_root=args.project_root,
-            python_executable=args.python_executable,
-            log_directory=args.log_directory,
-        )
-    raise RuntimeError(f"unsupported Screen Time command: {args.source_command}")
+def _run_collect(source: ScreenTimeSource, *, watch: bool) -> int:
+    from .runtime import run_collector
+
+    return run_collector(source, watch=watch)
 
 
-def _run_devices() -> int:
-    config = CollectorConfig.from_env(require_allowlist=False)
-    source = runtime.collector_source(config)
-    allowed = config.device_allowlist
-    for device in source.list_devices():
-        device_key = build_device_key(config.pseudonym_key, device.identifier)
+def _run_devices(source: ScreenTimeSource) -> int:
+    pseudonym_key = read_pseudonym_key(source)
+    settings = CollectorSettings.from_env(source, require_devices=False)
+    segments = source.segment_source(settings.sync_db_path, settings.segment_directory)
+    for device in segments.list_devices():
+        device_key = build_device_key(pseudonym_key, device.identifier)
         print(
             json.dumps(
                 {
                     "device_key": device_key,
-                    "platform": source.platform,
+                    "platform": segments.platform,
                     "name": device.name,
                     "model": device.model,
-                    "allowed": device_key in allowed,
-                    "stream_directory_exists": source.device_directory(device).is_dir(),
+                    "allowed": device_key in settings.device_keys,
+                    "stream_directory_exists": segments.device_directory(device).is_dir(),
                 },
                 ensure_ascii=False,
                 sort_keys=True,
@@ -85,46 +81,45 @@ def _run_devices() -> int:
     return 0
 
 
-def _run_doctor() -> int:
+def _run_doctor(source: ScreenTimeSource) -> int:
     checks: list[tuple[str, bool, str]] = []
     try:
-        config = CollectorConfig.from_env(require_allowlist=False)
+        pseudonym_key = read_pseudonym_key(source)
+        settings = CollectorSettings.from_env(source, require_devices=False)
     except ConfigurationError as error:
         _print_check("collector secret", False, str(error))
         return 1
 
-    source = runtime.collector_source(config)
-    allowed = config.device_allowlist
+    segments = source.segment_source(settings.sync_db_path, settings.segment_directory)
     try:
-        devices = source.list_devices()
         selected = [
             device
-            for device in devices
-            if build_device_key(config.pseudonym_key, device.identifier) in allowed
+            for device in segments.list_devices()
+            if build_device_key(pseudonym_key, device.identifier) in settings.device_keys
         ]
         checks.append(
             ("configured devices", bool(selected), f"discovered matches: {len(selected)}")
         )
         checks.append(
             (
-                source.segment_stream,
+                segments.segment_stream,
                 bool(selected)
-                and all(source.device_directory(device).is_dir() for device in selected),
+                and all(segments.device_directory(device).is_dir() for device in selected),
                 "segment directories",
             )
         )
     except Exception as error:
         checks.append(("Biome discovery", False, str(error)))
-    state_parent = _nearest_existing_parent(config.state_db_path.parent)
+    state_parent = _nearest_existing_parent(settings.state_db_path.parent)
     checks.append(
         (
             "collector state",
             os.access(state_parent, os.W_OK),
-            f"state directory: {config.state_db_path.parent}",
+            f"state directory: {settings.state_db_path.parent}",
         )
     )
     try:
-        runtime.warehouse_config()
+        read_warehouse_config(source)
     except ConfigurationError as error:
         checks.append(("MotherDuck configuration", False, str(error)))
     else:
@@ -141,24 +136,16 @@ def _run_doctor() -> int:
     return 0 if all(ok for _, ok, _ in checks) else 1
 
 
-def _write_launch_agent(
-    *,
-    output_path: Path,
-    project_root: Path,
-    python_executable: Path,
-    log_directory: Path | None,
-) -> int:
-    from personal_data_platform.sources.iphone_screen_time.launchd import (
-        LaunchAgentSettings,
-        write_launch_agent,
-    )
+def _write_launch_agent(source: ScreenTimeSource, args: argparse.Namespace) -> int:
+    from .launchd import LaunchAgentSettings, write_launch_agent
 
     settings = LaunchAgentSettings.from_env(
-        project_root=project_root,
-        python_executable=python_executable,
-        log_directory=log_directory,
+        source,
+        project_root=args.project_root,
+        python_executable=args.python_executable,
+        log_directory=args.log_directory,
     )
-    print(write_launch_agent(settings, output_path))
+    print(write_launch_agent(settings, args.output))
     return 0
 
 

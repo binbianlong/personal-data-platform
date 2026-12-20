@@ -8,11 +8,12 @@ import pytest
 from personal_data_platform.biome.collector import ScreenTimeCollector
 from personal_data_platform.biome.collector_state import CollectorState
 from personal_data_platform.biome.raw import build_device_key
+from personal_data_platform.biome.runtime import load_pending
 from personal_data_platform.loader.models import RawDecodeError
+from personal_data_platform.sources.iphone_screen_time.adapter import IPhoneScreenTimeSource
 from personal_data_platform.sources.iphone_screen_time.collector import BiomeScreenTimeSource
-from personal_data_platform.sources.iphone_screen_time.runtime import load_pending as load_phone
+from personal_data_platform.sources.mac_screen_time.adapter import MacScreenTimeSource
 from personal_data_platform.sources.mac_screen_time.collector import BiomeMacAppUsageSource
-from personal_data_platform.sources.mac_screen_time.runtime import load_pending as load_mac
 from tests.screen_time_helpers import ScreenTimeWarehouse, event, mac_usage_event, segb
 
 NOW = datetime(2026, 10, 8, tzinfo=UTC)
@@ -67,10 +68,10 @@ def test_mac_and_phone_load_independently(tmp_path):
     wh = ScreenTimeWarehouse()
     wh.migrate()
     try:
-        load_phone(states[0], wh)
+        load_pending(states[0], wh, source=IPhoneScreenTimeSource())
         assert wh.query_value("SELECT count(*) FROM base.iphone_screen_time_event") == 1
         assert len(states[1].pending()) == 1
-        load_mac(states[1], wh)
+        load_pending(states[1], wh, source=MacScreenTimeSource())
         assert wh.query_rows("SELECT bundle_id FROM base.iphone_screen_time_event") == [
             ("phone.app",)
         ]
@@ -90,7 +91,7 @@ def test_missing_mac_directory_does_not_prevent_phone_capture_and_load(tmp_path)
     wh = ScreenTimeWarehouse()
     wh.migrate()
     try:
-        load_phone(states[0], wh)
+        load_pending(states[0], wh, source=IPhoneScreenTimeSource())
         assert wh.query_value("SELECT count(*) FROM base.iphone_screen_time_event") == 1
         assert wh.query_value("SELECT count(*) FROM base.mac_screen_time_event") == 0
         assert states[1].pending() == []
@@ -108,8 +109,8 @@ def test_phone_payload_failure_does_not_block_mac_capture_or_loading(tmp_path):
     wh.migrate()
     try:
         with pytest.raises(RawDecodeError):
-            load_phone(states[0], wh)
-        load_mac(states[1], wh)
+            load_pending(states[0], wh, source=IPhoneScreenTimeSource())
+        load_pending(states[1], wh, source=MacScreenTimeSource())
         assert states[0].pending()[0].identity == phone_pending.identity
         assert wh.query_value("SELECT count(*) FROM base.mac_screen_time_event") == 1
         assert wh.query_value("SELECT count(*) FROM base.iphone_screen_time_event") == 0

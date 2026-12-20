@@ -64,22 +64,18 @@ def test_collection_exception_group_prints_stream_and_nested_cause(monkeypatch, 
 def test_devices_still_lists_iphone_when_local_mac_row_is_missing(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
-    from personal_data_platform.sources.iphone_screen_time.config import CollectorConfig
-
     sync_db = tmp_path / "sync.db"
     with sqlite3.connect(sync_db) as connection:
         connection.execute(
             "CREATE TABLE DevicePeer (device_identifier TEXT, name TEXT, model TEXT, platform INT, me INT)"
         )
         connection.execute("INSERT INTO DevicePeer VALUES ('phone', 'Phone', 'P', 2, 0)")
-    config = CollectorConfig(
-        sync_db_path=sync_db,
-        app_in_focus_remote_dir=tmp_path / "remote",
-        state_db_path=tmp_path / "state.db",
-        pseudonym_key=b"x" * 32,
-        device_allowlist=frozenset(),
-    )
-    monkeypatch.setattr(CollectorConfig, "from_env", lambda **_kwargs: config)
+    prefix = "PDP_IPHONE_SCREEN_TIME_"
+    monkeypatch.setenv(prefix + "SYNC_DB_PATH", str(sync_db))
+    monkeypatch.setenv(prefix + "APP_IN_FOCUS_REMOTE_DIR", str(tmp_path / "remote"))
+    monkeypatch.setenv(prefix + "STATE_DB_PATH", str(tmp_path / "state.db"))
+    monkeypatch.setenv(prefix + "PSEUDONYM_KEY_HEX", "11" * 32)
+    monkeypatch.delenv(prefix + "DEVICE_ALLOWLIST", raising=False)
 
     assert main(["iphone-screen-time", "devices"]) == 0
     output = capsys.readouterr()
@@ -89,7 +85,7 @@ def test_devices_still_lists_iphone_when_local_mac_row_is_missing(
 
 def test_loader_command_lazily_calls_job(monkeypatch) -> None:
     calls = []
-    fake_module = types.ModuleType("personal_data_platform.loader.job")
+    fake_module = types.ModuleType("personal_data_platform.sources.owntracks.loader")
 
     def run_loader_from_env(*, prefix=None, reprocess=False) -> int:
         assert (prefix, reprocess) == (None, False)
@@ -97,7 +93,7 @@ def test_loader_command_lazily_calls_job(monkeypatch) -> None:
         return 0
 
     fake_module.run_loader_from_env = run_loader_from_env
-    monkeypatch.setitem(sys.modules, "personal_data_platform.loader.job", fake_module)
+    monkeypatch.setitem(sys.modules, "personal_data_platform.sources.owntracks.loader", fake_module)
 
     assert main(["loader"]) == 0
     assert calls == ["loader"]
@@ -217,9 +213,9 @@ def test_unknown_source_is_rejected_before_cloud_access(monkeypatch, capsys):
 
 def test_loader_explicit_reprocess_keeps_selected_raw_prefix(monkeypatch):
     calls = []
-    fake_module = types.ModuleType("personal_data_platform.loader.job")
+    fake_module = types.ModuleType("personal_data_platform.sources.owntracks.loader")
     fake_module.run_loader_from_env = lambda **kwargs: calls.append(kwargs) or 0
-    monkeypatch.setitem(sys.modules, "personal_data_platform.loader.job", fake_module)
+    monkeypatch.setitem(sys.modules, "personal_data_platform.sources.owntracks.loader", fake_module)
     prefix = "raw/owntracks/v1/" + "a" * 64 + "/location/2026/10/"
     assert main(["loader", "--prefix", prefix, "--reprocess"]) == 0
     assert calls == [{"prefix": prefix, "reprocess": True}]

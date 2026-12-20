@@ -3,24 +3,15 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING
 
 from personal_data_platform.raw.models import RawObject
 from personal_data_platform.storage.warehouse import Warehouse
 
-from .models import ParsedScreenTimeRecord
+from .models import ParsedScreenTimeRecord, ScreenTimeBatch
 
 if TYPE_CHECKING:
     from duckdb import DuckDBPyConnection
-
-
-class BiomeBatch(Protocol):
-    @property
-    def parser_version(self) -> str: ...
-    @property
-    def segment_kind(self) -> str | None: ...
-    @property
-    def records(self) -> Sequence[ParsedScreenTimeRecord]: ...
 
 
 EVENT_COLUMNS = ("event_key", "device_key", "bundle_id", "event_at", "state", "is_valid")
@@ -40,7 +31,7 @@ def has_events(warehouse: Warehouse, *, source_id: str) -> bool:
 def commit_snapshot(
     warehouse: Warehouse,
     raw: RawObject,
-    batch: BiomeBatch,
+    batch: ScreenTimeBatch,
     *,
     invalidated_event_keys: Sequence[str],
     deadline: float,
@@ -49,7 +40,7 @@ def commit_snapshot(
         return write_state(connection, raw, batch, invalidated_event_keys=invalidated_event_keys)
 
 
-def adopted_records(batch: BiomeBatch) -> list[ParsedScreenTimeRecord]:
+def adopted_records(batch: ScreenTimeBatch) -> list[ParsedScreenTimeRecord]:
     """Resolve metadata slots before deduplicating valid source events."""
     if batch.segment_kind == "tombstones":
         return []
@@ -80,7 +71,7 @@ def adopted_records(batch: BiomeBatch) -> list[ParsedScreenTimeRecord]:
 def write_state(
     connection: DuckDBPyConnection,
     raw: RawObject,
-    batch: BiomeBatch,
+    batch: ScreenTimeBatch,
     *,
     invalidated_event_keys: Sequence[str] = (),
 ) -> int:

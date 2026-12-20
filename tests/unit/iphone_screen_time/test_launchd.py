@@ -8,14 +8,16 @@ from pathlib import Path
 
 import pytest
 
-from personal_data_platform.config import ConfigurationError
-from personal_data_platform.entrypoint import main
-from personal_data_platform.sources.iphone_screen_time.launchd import (
-    LAUNCH_AGENT_LABEL,
+from personal_data_platform.biome.launchd import (
     LaunchAgentSettings,
     build_launch_agent,
     write_launch_agent,
 )
+from personal_data_platform.config import ConfigurationError
+from personal_data_platform.entrypoint import main
+from personal_data_platform.sources.iphone_screen_time.adapter import IPhoneScreenTimeSource
+
+LAUNCH_AGENT_LABEL = "com.personal-data-platform.iphone-screen-time-collector"
 
 
 def _environment(tmp_path: Path) -> dict[str, str]:
@@ -38,6 +40,7 @@ def _settings(tmp_path, *, environ: dict[str, str] | None = None) -> LaunchAgent
     project_root.mkdir()
     (project_root / "pyproject.toml").write_text("[project]\nname='test'\n")
     return LaunchAgentSettings.from_env(
+        IPhoneScreenTimeSource(),
         project_root=project_root,
         python_executable=Path(sys.executable),
         log_directory=tmp_path / "logs",
@@ -137,6 +140,7 @@ def test_python_executable_must_be_runnable(tmp_path) -> None:
 
     with pytest.raises(ConfigurationError, match="not runnable"):
         LaunchAgentSettings.from_env(
+            IPhoneScreenTimeSource(),
             project_root=project_root,
             python_executable=not_executable,
             environ=_environment(tmp_path),
@@ -151,11 +155,12 @@ def test_python_executable_preserves_virtual_environment_path(tmp_path, monkeypa
     virtualenv_python.parent.mkdir(parents=True)
     virtualenv_python.symlink_to(sys.executable)
     monkeypatch.setattr(
-        "personal_data_platform.sources.iphone_screen_time.launchd._validate_python_runtime",
+        "personal_data_platform.biome.launchd._validate_python_runtime",
         lambda *_: None,
     )
 
     settings = LaunchAgentSettings.from_env(
+        IPhoneScreenTimeSource(),
         project_root=project_root,
         python_executable=virtualenv_python,
         environ=_environment(tmp_path),
@@ -171,6 +176,7 @@ def test_python_executable_must_import_collector_entrypoint(tmp_path) -> None:
 
     with pytest.raises(ConfigurationError, match="cannot import"):
         LaunchAgentSettings.from_env(
+            IPhoneScreenTimeSource(),
             project_root=project_root,
             python_executable=Path("/bin/sh"),
             environ=_environment(tmp_path),

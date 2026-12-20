@@ -13,7 +13,7 @@ from personal_data_platform.biome.collector import (
     list_segment_files,
 )
 
-from .raw import APP_USAGE_STREAM
+APP_USAGE_STREAM = "app-usage"
 
 
 class BiomeMacAppUsageSource:
