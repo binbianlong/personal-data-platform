@@ -26,7 +26,7 @@ def run(collector, state, monkeypatch, tmp_path):
 
 
 def test_complete_empty_scan_succeeds_without_remote_heartbeat(tmp_path, monkeypatch, capsys):
-    collector, state, _, _ = _collector(tmp_path)
+    collector, state, _ = _collector(tmp_path)
     assert run(collector, state, monkeypatch, tmp_path) == 0
     summary = json.loads(capsys.readouterr().out)
     assert summary["result"] == "succeeded"
@@ -39,7 +39,7 @@ def test_complete_empty_scan_succeeds_without_remote_heartbeat(tmp_path, monkeyp
 
 
 def test_bootstrap_failure_precedes_first_scan(tmp_path, monkeypatch, capsys):
-    collector, state, _, remote = _collector(tmp_path)
+    collector, state, remote = _collector(tmp_path)
     (remote / "100").write_bytes(segb(event("must-not-capture"))[0])
     warehouse = ScreenTimeWarehouse(tmp_path / "warehouse.duckdb")
     warehouse.connection.execute(
@@ -56,7 +56,7 @@ def test_bootstrap_failure_precedes_first_scan(tmp_path, monkeypatch, capsys):
 def test_incomplete_scan_logs_terminal_failure_and_preserves_prior_history(
     tmp_path, monkeypatch, capsys
 ):
-    collector, state, _, remote = _collector(tmp_path)
+    collector, state, remote = _collector(tmp_path)
     (remote / "100").write_bytes(b"SEGB")
     with pytest.raises(RuntimeError, match="deferred"):
         run(collector, state, monkeypatch, tmp_path)
@@ -66,7 +66,7 @@ def test_incomplete_scan_logs_terminal_failure_and_preserves_prior_history(
 
 
 def test_lock_contention_logs_deferred_before_capture(tmp_path, monkeypatch, capsys):
-    collector, state, _, remote = _collector(tmp_path)
+    collector, state, remote = _collector(tmp_path)
     (remote / "100").write_bytes(segb(event("later"))[0])
     with state.lock(), pytest.raises(RuntimeError, match="collector"):
         run(collector, state, monkeypatch, tmp_path)
@@ -76,27 +76,17 @@ def test_lock_contention_logs_deferred_before_capture(tmp_path, monkeypatch, cap
 
 
 def test_initial_bootstrap_holds_source_process_lock(tmp_path, monkeypatch):
-    collector, state, _, _ = _collector(tmp_path)
+    collector, state, _ = _collector(tmp_path)
+    checked = []
 
-    class LockCheckedWarehouse(ScreenTimeWarehouse):
-        def has_screen_time_events(self, *, source_id):
-            with pytest.raises(RuntimeError, match="collector already running"), state.lock():
-                pytest.fail("bootstrap released the local source lock")
-            return super().has_screen_time_events(source_id=source_id)
+    def has_events(warehouse, *, source_id):
+        with pytest.raises(RuntimeError, match="collector already running"), state.lock():
+            pytest.fail("bootstrap released the local source lock")
+        checked.append(source_id)
+        return False
 
-    monkeypatch.setattr(
-        runtime, "open_warehouse", lambda config: LockCheckedWarehouse(config.database)
-    )
-    assert (
-        runtime.collect(
-            collector,
-            state,
-            source=IPhoneScreenTimeSource(),
-            warehouse_config=lambda: WarehouseConfig(str(tmp_path / "warehouse.duckdb")),
-            poll_seconds=1,
-            watch=False,
-        )
-        == 0
-    )
+    monkeypatch.setattr(runtime, "has_events", has_events)
+    assert run(collector, state, monkeypatch, tmp_path) == 0
+    assert checked == ["iphone_screen_time"]
     with state._connect() as db:
         assert db.execute("PRAGMA user_version").fetchone() == (1,)

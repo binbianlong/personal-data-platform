@@ -3,6 +3,7 @@
 import gzip
 import struct
 import zlib
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 
 from personal_data_platform.biome.models import ParsedScreenTimeRecord
@@ -181,29 +182,16 @@ class ScreenTimeWarehouse:
     def migrate(self):
         pass
 
-    def has_screen_time_events(self, *, source_id):
-        return self.connection.execute(
-            f"SELECT EXISTS (SELECT 1 FROM base.{source_id}_event)"
-        ).fetchone()[0]
-
-    def commit_screen_time_snapshot(self, raw, batch, *, invalidated_event_keys, deadline):
-        from personal_data_platform.biome.motherduck import write_state
-
+    @contextmanager
+    def transaction(self, operation, *, deadline):
         self.connection.execute("BEGIN")
         try:
-            count = write_state(
-                self.connection,
-                raw,
-                batch,
-                source_id=raw.source_id,
-                invalidated_event_keys=invalidated_event_keys,
-            )
+            yield self.connection
             if self.fail_at in {"events", "commit_before"}:
                 raise OSError("database response lost")
             self.connection.execute("COMMIT")
             if self.fail_at == "commit_after":
                 raise OSError("database response lost")
-            return count
         except OSError:
             if self.fail_at != "commit_after":
                 self.connection.execute("ROLLBACK")

@@ -300,27 +300,34 @@ def test_warehouse_close_failure_still_records_batch_summary(tmp_path, caplog, p
     assert "RuntimeError" in logs
 
 
-def test_one_hundred_independent_units_share_lifecycle_and_preserve_each_commit(tmp_path):
+def test_one_hundred_independent_units_share_lifecycle_and_preserve_each_commit(
+    tmp_path, monkeypatch
+):
     import collections
+
+    from personal_data_platform.sources.fitbit import batch
 
     runner, api, factory = direct_setup(tmp_path, states=(None,))
     with closing(factory()) as warehouse:
         warehouse.migrate()
     calls = collections.Counter()
 
+    def count_calls(target, *names):
+        for name in names:
+
+            def counted(*args, _function=getattr(target, name), _name=name, **kwargs):
+                calls[_name] += 1
+                return _function(*args, **kwargs)
+
+            monkeypatch.setattr(target, name, counted)
+
     def counted_factory():
         calls["connect"] += 1
         warehouse = factory()
-        for name in ("migrate", "acquire_fitbit_lease", "release_fitbit_lease", "close"):
-            method = getattr(warehouse, name)
-
-            def counted(*args, _method=method, _name=name, **kwargs):
-                calls[_name] += 1
-                return _method(*args, **kwargs)
-
-            setattr(warehouse, name, counted)
+        count_calls(warehouse, "migrate", "close")
         return warehouse
 
+    count_calls(batch, "acquire_fitbit_lease", "release_fitbit_lease")
     runner.warehouse_factory = counted_factory
     notices = [
         retime(

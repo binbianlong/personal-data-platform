@@ -5,8 +5,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-from collections.abc import Iterator
-from contextlib import contextmanager
 from dataclasses import asdict
 from datetime import date, datetime, time, timedelta
 from typing import TYPE_CHECKING
@@ -16,10 +14,12 @@ from zoneinfo import ZoneInfo
 import uvicorn
 
 from personal_data_platform.config import secret_config
+from personal_data_platform.sources.contracts import DailyResult, DailyRun
 from personal_data_platform.storage.factory import open_warehouse
 from personal_data_platform.storage.warehouse import Warehouse
 
 from .api import HealthClient
+from .lease import FitbitLeaseBusy, fitbit_sync_lease
 from .models import DATA_TYPES, DATE_TYPES, Window, date_cursor
 from .oauth import GoogleOAuth
 from .service import create_pubsub_app, create_worker_app
@@ -127,22 +127,6 @@ def sync_windows(start: datetime, end: datetime, data_types: tuple[str, ...]) ->
     return tuple(windows)
 
 
-class FitbitLeaseBusy(RuntimeError):
-    """Another Fitbit run is acquiring data."""
-
-
-@contextmanager
-def fitbit_sync_lease(warehouse: Warehouse, owner: str) -> Iterator[None]:
-    """Hold the acquisition lease for daily repair or manual range sync."""
-    if not warehouse.acquire_fitbit_lease(owner, lease_seconds=125 * 60):
-        raise FitbitLeaseBusy("another Fitbit sync holds the lease")
-    try:
-        yield
-    finally:
-        if warehouse.connection_usable:
-            warehouse.release_fitbit_lease(owner)
-
-
 def run_sync_from_env(
     *, start: datetime, end: datetime, data_types: tuple[str, ...] = DATA_TYPES
 ) -> int:
@@ -167,6 +151,24 @@ def run_sync_from_env(
         return int(not result.ok)
     finally:
         warehouse.close()
+
+
+def run_daily(run: DailyRun) -> DailyResult:
+    """Repair recent days, leaving them to the current owner while the lease is busy."""
+    try:
+        with fitbit_sync_lease(run.warehouse, run.run_id):
+            repair = run_daily_repair(
+                now=run.now,
+                warehouse=run.warehouse,
+                lease_owner=run.run_id,
+                timeout_seconds=run.remaining_seconds(),
+            )
+    except FitbitLeaseBusy:
+        return DailyResult("deferred", {"status": "deferred", "reason": "lease_busy"})
+    return DailyResult(
+        "succeeded" if repair.ok else "failed",
+        json.loads(json.dumps(asdict(repair), default=str)),
+    )
 
 
 def run_daily_repair(

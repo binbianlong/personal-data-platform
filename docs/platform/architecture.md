@@ -31,8 +31,9 @@ coreレイヤーやsource別の取り込み台帳は持たない。本人設定�
 
 ## 保存と再試行
 
-共通Warehouseは接続とtransactionを管理し、型付きbatchからsource固有の保存処理を呼ぶ。
-各sourceのSQLは`src/personal_data_platform/sources/<source>/motherduck.py`に置き、source writer自身はcommitしない。
+共通Warehouseは接続とtransactionだけを管理し、個々のsourceを知らない。
+各sourceは自分のSQLを`src/personal_data_platform/sources/<source>/motherduck.py`に置き、`warehouse.transaction()`の中で実行する。commitとrollbackはWarehouseが行う。
+iPhoneとMacは同じ形のeventを保存するため、SQLを`src/personal_data_platform/biome/motherduck.py`で共有する。
 
 FitbitはAPI取得前から保存までleaseを保持する。Fitbitの書込みtransactionでは所有者と期限を条件に同じlease行へ実際に書き込み、
 別所有者への引き継ぎと競合させる。既存DBのスキーマ更新は全writerを停止してから適用する。
@@ -54,8 +55,17 @@ Screen Timeの送信完了bytesは残さず、元ファイルの消失だけでb
 `biome/`はSEGB、envelope、疑似化、pending state、収集engineの共通処理を持つ。
 片方の取得・送信失敗は他方のローカル状態を変更しない。各Collectorは自分のSQLiteのローカルロックを取得し、収集・DBへの送信・送信済み記録を順に行う。
 
-FitbitはRaw adapterへ登録せず、API取得したsnapshotを直接保存する。新しいsourceには取得・型付きbatch・source writer、
-必要なbase定義、selectorと必須relation、再試行テストを追加する。適用済みmigrationは変更せず、変更分のSQLを追記する。
+全sourceを`sources/registry.py`に登録する。CLI、`pdp dbt --source`、日次Jobはこの一覧を参照し、source名を個別に持たない。日次Jobは登録順に実行する。
+新しいsourceは次の手順で追加する。
+
+1. base表のSQLとdbtモデルを追加する。適用済みmigrationは変更せず、変更分のSQLを追記する
+2. `sources/<source>/`に取得と保存の処理を置き、`sources/contracts.py`の`Source`を実装する
+3. 実装したclassを`sources/registry.py`の一覧に加え、再試行テストを追加する
+4. 受信サービスが必要なら、Terraformにも追加する
+
+`Source`で決めるのは識別子、dbt selector、必須relation、CLIコマンド、日次処理だけで、取得と保存の方法は各sourceに任せる。
+保存済みRawを読み直すsourceだけが`RawSource`も実装する。対象はOwnTracksだけで、`loader`と`rebuild`もOwnTracks専用とする。
+FitbitはAPIから取得し直し、Screen TimeはMacのpendingから再送するため実装しない。
 
 ## 運用境界
 

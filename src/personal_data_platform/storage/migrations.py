@@ -67,7 +67,7 @@ def apply_migrations(
     # each migration and its ledger entry in their own transaction.
     batches = [[migration] for migration in pending] if allow_upgrade else [pending]
     for batch in batches:
-        with warehouse._transaction("schema migration"):
+        with warehouse.transaction("schema migration"):
             if not applied:
                 connection.execute("CREATE SCHEMA IF NOT EXISTS ops")
                 connection.execute(

@@ -1,34 +1,31 @@
-"""Mac pending state cannot consume the iPhone namespace."""
+"""One device's pending state is never delivered as the other source."""
 
 import pytest
 
 from personal_data_platform.biome.collector_state import CollectorState
-from personal_data_platform.biome.raw import encode_segment_envelope
+from personal_data_platform.biome.runtime import load_pending
 from personal_data_platform.sources.iphone_screen_time.adapter import IPhoneScreenTimeSource
 from personal_data_platform.sources.mac_screen_time.adapter import MacScreenTimeSource
-from personal_data_platform.sources.mac_screen_time.storage import LocalRepository
-from tests.screen_time_helpers import NOW, mac_usage_event, segb
+from tests.screen_time_helpers import NOW
 
 
-def test_mac_repository_rejects_counterpart_state(tmp_path):
-    state = CollectorState(tmp_path / "phone.db", source_id="iphone_screen_time")
-    with pytest.raises(ValueError, match="different source"):
-        LocalRepository(state=state, source=MacScreenTimeSource())
-
-
-def test_mac_payload_and_state_are_independent(tmp_path):
-    state = CollectorState(tmp_path / "mac.db", source_id="mac_screen_time")
+@pytest.mark.parametrize(
+    ("owner", "other"),
+    [
+        (IPhoneScreenTimeSource, MacScreenTimeSource),
+        (MacScreenTimeSource, IPhoneScreenTimeSource),
+    ],
+)
+def test_pending_state_rejects_the_other_source(tmp_path, owner, other):
+    state = CollectorState(tmp_path / "state.db", source_id=owner.source_id)
     pending = state.prepare(
         device_key="b" * 64,
-        stream="app-usage",
+        stream=owner.stream,
         segment_key="c" * 64,
-        raw_bytes=encode_segment_envelope(segb(mac_usage_event("mac.app", 1000.25, start=True))[0]),
+        raw_bytes=b"snapshot",
         observed_at=NOW,
     )
-    repository = LocalRepository(state=state, source=MacScreenTimeSource())
-    assert [raw.key for raw in repository.list_raw("raw/mac_screen_time/")] == [
-        pending.identity.object_key
-    ]
-    assert list(repository.list_raw("raw/iphone_screen_time/")) == []
+    assert pending.identity.object_key.startswith(f"raw/{owner.source_id}/")
     with pytest.raises(ValueError, match="different source"):
-        LocalRepository(state=state, source=IPhoneScreenTimeSource())
+        load_pending(state, object(), source=other())
+    assert [value.identity for value in state.pending()] == [pending.identity]

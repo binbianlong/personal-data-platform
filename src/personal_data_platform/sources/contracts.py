@@ -1,15 +1,63 @@
-"""Boundaries between ingestion infrastructure and source-specific behavior."""
+"""What the platform asks of every source, and what a source that keeps Raw adds."""
 
 from __future__ import annotations
 
-import json
-import os
+import argparse
+import time
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Literal, Protocol
 
 from personal_data_platform.raw.models import RawObject
+from personal_data_platform.storage.warehouse import Warehouse, WarehouseConnectionError
+
+type Commands = argparse._SubParsersAction[argparse.ArgumentParser]
+
+
+@dataclass(frozen=True, slots=True)
+class DailyRun:
+    """One daily execution, lent to each source in turn."""
+
+    run_id: str
+    now: datetime
+    warehouse: Warehouse
+    deadline: float  # time.monotonic()
+
+    def remaining_seconds(self) -> int:
+        seconds = int(self.deadline - time.monotonic())
+        if seconds <= 0:
+            raise TimeoutError("daily reconciliation deadline exceeded")
+        if not self.warehouse.connection_usable:
+            raise WarehouseConnectionError("daily warehouse connection is unusable")
+        return seconds
+
+
+@dataclass(frozen=True, slots=True)
+class DailyResult:
+    """A deferred source is being handled by another run: neither a failure nor a success."""
+
+    status: Literal["succeeded", "failed", "deferred"]
+    details: dict[str, object] = field(default_factory=dict)
+
+
+class Source(Protocol):
+    """Implement this and add the class to the registry to connect a new source.
+
+    Saving stays inside the source: open `warehouse.transaction(...)` and run its own SQL.
+    """
+
+    source_id: str
+    stream: str
+    dbt_selector: str
+    # The daily job reports a failure when one of these is missing or cannot be queried.
+    required_relations: tuple[str, ...]
+
+    def add_command(self, commands: Commands) -> None:
+        """Register `pdp <command>` and set its handler as the `run` default."""
+
+    def run_daily(self, run: DailyRun) -> DailyResult:
+        """Repair recent data; raise only when the remaining sources must not continue."""
 
 
 class RawRepository(Protocol):
@@ -32,39 +80,24 @@ class RawCodec(Protocol):
     ) -> RawObject: ...
 
 
-class DecodedBatch(Protocol):
-    """Normalized source data; persistence belongs to the warehouse implementation."""
-
-    @property
-    def parser_version(self) -> str: ...
-
-    @property
-    def record_count(self) -> int: ...
-
-
-@dataclass(frozen=True, slots=True)
-class SourceHealth:
-    ok: bool
-    details: dict[str, object]
-
-
-class SourceAdapter(RawCodec, Protocol):
-    parser_version: str
-    required_relations: tuple[str, ...]
-
-    @property
-    def raw_storage(self) -> Literal["gcs", "sqlite"]: ...
-
-    dbt_selector: str
-    monitor_name: str
-
-    def decode(self, raw: RawObject, payload: bytes) -> DecodedBatch: ...
+class RawSource(Source, RawCodec, Protocol):
+    """A source whose stored Raw can be loaded again by the loader and rebuild."""
 
     def repository_from_env(self) -> RawRepository: ...
 
-    def audit(
-        self, repository: RawRepository, observations: Sequence[RawObject], now: datetime
-    ) -> SourceHealth: ...
+    def loaded_ids(self, warehouse: Warehouse, ids: Iterable[str] | None = None) -> set[str]:
+        """Return the saved logical keys, limited to `ids` unless it is None."""
+
+    def load(
+        self,
+        warehouse: Warehouse,
+        raw: RawObject,
+        payload: bytes,
+        *,
+        reprocess: bool,
+        deadline: float,
+    ) -> int:
+        """Decode and commit one object, returning the number of changed records."""
 
     def inventory(self, observations: Sequence[RawObject]) -> dict[str, object]: ...
 
@@ -121,24 +154,3 @@ def list_source_raw(
             raise ValueError("Raw listing returned an object outside the requested prefix")
         observations.extend(values)
     return validate_observations(source, observations)
-
-
-def validate_runtime_policy(source: SourceAdapter) -> None:
-    """Stop before cloud access if the configured Raw namespace differs from the source."""
-    for name, expected_values in (
-        ("PDP_RAW_PREFIXES_JSON", source.raw_prefixes),
-        ("PDP_RAW_SUFFIXES_JSON", source.raw_suffixes),
-    ):
-        value = os.environ.get(name)
-        if value is None:
-            continue
-        try:
-            configured = json.loads(value)
-        except (TypeError, ValueError) as error:
-            raise ValueError(f"{name} must be a JSON array") from error
-        if (
-            not isinstance(configured, list)
-            or not all(isinstance(item, str) for item in configured)
-            or sorted(configured) != sorted(expected_values)
-        ):
-            raise ValueError(f"{name} does not match {source.source_id}/{source.stream}")

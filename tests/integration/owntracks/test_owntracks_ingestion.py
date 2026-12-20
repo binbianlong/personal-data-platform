@@ -4,8 +4,8 @@ from datetime import UTC, datetime
 
 import pytest
 
-from personal_data_platform.daily.reconciliation import reconcile_owntracks
 from personal_data_platform.loader.job import run_loader
+from personal_data_platform.loader.reconciliation import reconcile_raw
 from personal_data_platform.sources.registry import get_source
 from personal_data_platform.storage.motherduck import Warehouse, WarehouseConfig, connect
 
@@ -111,7 +111,7 @@ def test_failed_batch_rolls_back_location_and_can_be_retried(monkeypatch):
             patch.setattr(motherduck, "write_batch", interrupted)
             assert run_loader(store, warehouse, source=source).failed == 1
         assert warehouse.query_value("SELECT count(*) FROM base.location_point") == 0
-        assert warehouse.location_point_ids() == set()
+        assert source.loaded_ids(warehouse) == set()
         assert run_loader(store, warehouse, source=source).records == 1
     finally:
         warehouse.close()
@@ -143,7 +143,6 @@ def test_loader_preserves_motionactivities_and_missing_values(fields, expected):
 def test_parser_correction_requires_explicit_reprocess():
     source, store, _, _ = location_store(motionactivities=["walking"])
     source.parser_version = "owntracks-location-v1"
-    source.required_relations = ("base.location_point",)
     warehouse = Warehouse(connect(WarehouseConfig(":memory:")))
     try:
         warehouse.migrate()
@@ -151,7 +150,7 @@ def test_parser_correction_requires_explicit_reprocess():
         warehouse.connection.execute("UPDATE base.location_point SET motion_activities=NULL")
         source.parser_version = get_source("owntracks").parser_version
 
-        assert reconcile_owntracks(store, warehouse, source=source).ok
+        assert reconcile_raw(store, warehouse, source=source).ok
         assert run_loader(store, warehouse, source=source, reprocess=True).records == 1
         assert warehouse.query_rows("SELECT motion_activities FROM base.location_point") == [
             (["walking"],)
@@ -174,17 +173,16 @@ def test_location_observed_at_retains_source_time_instead_of_storage_time():
         warehouse.close()
 
 
-def test_unlimited_raw_audit_repairs_missing_load_and_detects_deleted_raw(monkeypatch):
+def test_unlimited_raw_audit_repairs_missing_load_and_detects_deleted_raw():
     source, store, _, _ = location_store()
-    source.required_relations = ("base.location_point",)
     warehouse = Warehouse(connect(WarehouseConfig(":memory:")))
     warehouse.migrate()
     try:
-        result = reconcile_owntracks(store, warehouse, source=source)
+        result = reconcile_raw(store, warehouse, source=source)
         assert result.ok
         assert warehouse.query_value("SELECT count(*) FROM base.location_point") == 1
         store.objects.clear()
-        result = reconcile_owntracks(store, warehouse, source=source)
+        result = reconcile_raw(store, warehouse, source=source)
         assert not result.ok
         assert result.details["missing_raw_object_count"] == 1
     finally:

@@ -6,9 +6,18 @@ from datetime import UTC, datetime, timedelta
 import duckdb
 import pytest
 
+from personal_data_platform.biome.motherduck import commit_snapshot, has_events
+from personal_data_platform.sources.fitbit import lease
+from personal_data_platform.sources.fitbit.lease import (
+    FitbitLeaseLost,
+    acquire_fitbit_lease,
+    fence_fitbit_lease,
+    release_fitbit_lease,
+    require_fitbit_lease,
+)
 from personal_data_platform.sources.iphone_screen_time.batch import IPhoneScreenTimeBatch
 from personal_data_platform.storage.motherduck import Warehouse, WarehouseConfig, connect
-from personal_data_platform.storage.warehouse import WarehouseConnectionError, WarehouseLeaseError
+from personal_data_platform.storage.warehouse import WarehouseConnectionError
 from tests.screen_time_helpers import _raw, _record
 
 
@@ -23,18 +32,18 @@ def warehouse():
 def test_screen_commit_is_independent_of_fitbit_lease_and_has_events_whitelist(warehouse):
     raw = _raw()
     batch = IPhoneScreenTimeBatch([_record(raw)])
-    assert not warehouse.has_screen_time_events(source_id=raw.source_id)
+    assert not has_events(warehouse, source_id=raw.source_id)
     with pytest.raises(ValueError):
-        warehouse.has_screen_time_events(source_id="location_point")
-    assert warehouse.acquire_fitbit_lease("owner", lease_seconds=120)
+        has_events(warehouse, source_id="location_point")
+    assert acquire_fitbit_lease(warehouse, "owner", lease_seconds=120)
     assert (
-        warehouse.commit_screen_time_snapshot(
-            raw, batch, invalidated_event_keys=(), deadline=time.monotonic() + 10
+        commit_snapshot(
+            warehouse, raw, batch, invalidated_event_keys=(), deadline=time.monotonic() + 10
         )
         == 1
     )
-    assert warehouse.has_screen_time_events(source_id=raw.source_id)
-    warehouse.require_fitbit_lease("owner")
+    assert has_events(warehouse, source_id=raw.source_id)
+    require_fitbit_lease(warehouse, "owner")
     assert warehouse.relation_names() & {"ops.job_lock", "ops.schema_migration"} == {
         "ops.job_lock",
         "ops.schema_migration",
@@ -43,9 +52,9 @@ def test_screen_commit_is_independent_of_fitbit_lease_and_has_events_whitelist(w
 
 
 def test_release_does_not_delete_other_owner(warehouse):
-    assert warehouse.acquire_fitbit_lease("new", lease_seconds=120)
-    warehouse.release_fitbit_lease("old")
-    warehouse.require_fitbit_lease("new")
+    assert acquire_fitbit_lease(warehouse, "new", lease_seconds=120)
+    release_fitbit_lease(warehouse, "old")
+    require_fitbit_lease(warehouse, "new")
 
 
 @pytest.mark.parametrize("takeover_first", [False, True])
@@ -55,28 +64,28 @@ def test_independent_connections_fence_takeover(tmp_path, takeover_first):
     first.migrate()
     second = Warehouse(connect(WarehouseConfig(path)))
     try:
-        assert first.acquire_fitbit_lease("old", lease_seconds=120)
+        assert acquire_fitbit_lease(first, "old", lease_seconds=120)
         first.connection.execute("BEGIN")
-        first.require_fitbit_lease("old")
+        require_fitbit_lease(first, "old")
         if takeover_first:
             second.connection.execute(
                 "UPDATE ops.job_lock SET expires_at=?", [datetime.now(UTC) - timedelta(seconds=1)]
             )
-            assert second.acquire_fitbit_lease("new", lease_seconds=120)
-            with pytest.raises((duckdb.TransactionException, WarehouseLeaseError)):
-                first._fence_fitbit_lease("old")
+            assert acquire_fitbit_lease(second, "new", lease_seconds=120)
+            with pytest.raises((duckdb.TransactionException, FitbitLeaseLost)):
+                fence_fitbit_lease(first.connection, "old")
         else:
-            first._fence_fitbit_lease("old")
+            fence_fitbit_lease(first.connection, "old")
             with pytest.raises(duckdb.TransactionException):
                 second.connection.execute(
                     "UPDATE ops.job_lock SET owner_id='new', expires_at=expires_at + INTERVAL 1 SECOND"
                 )
         first.connection.execute("ROLLBACK")
         if takeover_first:
-            with pytest.raises(WarehouseLeaseError):
-                first.require_fitbit_lease("old")
-            first.release_fitbit_lease("old")
-            second.require_fitbit_lease("new")
+            with pytest.raises(FitbitLeaseLost):
+                require_fitbit_lease(first, "old")
+            release_fitbit_lease(first, "old")
+            require_fitbit_lease(second, "new")
     finally:
         first.close()
         second.close()
@@ -95,12 +104,13 @@ def test_uncertain_screen_transaction_stops_connection(warehouse, monkeypatch, p
     warehouse.connection = Uncertain()
     if phase == "ROLLBACK":
         monkeypatch.setattr(
-            "personal_data_platform.sources.iphone_screen_time.motherduck.write_state",
+            "personal_data_platform.biome.motherduck.write_state",
             lambda *a, **kw: (_ for _ in ()).throw(ValueError("bad write")),
         )
     try:
         with pytest.raises(WarehouseConnectionError):
-            warehouse.commit_screen_time_snapshot(
+            commit_snapshot(
+                warehouse,
                 _raw(),
                 IPhoneScreenTimeBatch([_record(_raw())]),
                 invalidated_event_keys=(),
@@ -126,10 +136,10 @@ def test_competing_acquisition_defers_without_poisoning_connection(tmp_path, rac
     class CompetingAcquisition:
         def execute(self, sql, *args):
             if race == "before_commit" and sql == "COMMIT":
-                assert second.acquire_fitbit_lease("second", lease_seconds=120)
+                assert acquire_fitbit_lease(second, "second", lease_seconds=120)
             result = original.execute(sql, *args)
             if race == "after_select" and sql.startswith("SELECT owner_id, expires_at"):
-                assert second.acquire_fitbit_lease("second", lease_seconds=120)
+                assert acquire_fitbit_lease(second, "second", lease_seconds=120)
             return result
 
         def __getattr__(self, name):
@@ -137,13 +147,13 @@ def test_competing_acquisition_defers_without_poisoning_connection(tmp_path, rac
 
     first.connection = CompetingAcquisition()
     try:
-        assert not first.acquire_fitbit_lease("first", lease_seconds=120)
+        assert not acquire_fitbit_lease(first, "first", lease_seconds=120)
         assert first.connection_usable
-        second.require_fitbit_lease("second")
+        require_fitbit_lease(second, "second")
         # The losing transaction was aborted, and a new transaction is usable.
         first.connection = original
-        second.release_fitbit_lease("second")
-        assert first.acquire_fitbit_lease("retry", lease_seconds=120)
+        release_fitbit_lease(second, "second")
+        assert acquire_fitbit_lease(first, "retry", lease_seconds=120)
     finally:
         first.close()
         second.close()
@@ -153,8 +163,6 @@ def test_competing_acquisition_defers_without_poisoning_connection(tmp_path, rac
 def test_fence_shortening_preserves_required_remaining_time(
     warehouse, monkeypatch, margin, allowed
 ):
-    from personal_data_platform.storage import motherduck
-
     now = datetime.now(UTC)
 
     class Clock(datetime):
@@ -162,20 +170,20 @@ def test_fence_shortening_preserves_required_remaining_time(
         def now(cls, tz=None):
             return now
 
-    assert warehouse.acquire_fitbit_lease("owner", lease_seconds=120)
+    assert acquire_fitbit_lease(warehouse, "owner", lease_seconds=120)
     expires = now + timedelta(seconds=1, microseconds=margin)
     warehouse.connection.execute("UPDATE ops.job_lock SET expires_at=?", [expires])
-    monkeypatch.setattr(motherduck, "datetime", Clock)
+    monkeypatch.setattr(lease, "datetime", Clock)
     if allowed:
-        with warehouse._transaction("fencing margin"):
-            warehouse._fence_fitbit_lease("owner", remaining_seconds=1)
+        with warehouse.transaction("fencing margin") as connection:
+            fence_fitbit_lease(connection, "owner", remaining_seconds=1)
         result = warehouse.query_value("SELECT expires_at FROM ops.job_lock")
         assert result == expires - timedelta(microseconds=1)
         assert result > now + timedelta(seconds=1)
     else:
-        with pytest.raises(WarehouseLeaseError):
-            with warehouse._transaction("fencing margin"):
-                warehouse._fence_fitbit_lease("owner", remaining_seconds=1)
+        with pytest.raises(FitbitLeaseLost):
+            with warehouse.transaction("fencing margin") as connection:
+                fence_fitbit_lease(connection, "owner", remaining_seconds=1)
         assert warehouse.query_value("SELECT expires_at FROM ops.job_lock") == expires
 
 
@@ -206,9 +214,9 @@ def test_unknown_lease_acquisition_commit_keeps_connection_unusable(
     warehouse.connection = LostResponse()
     try:
         with pytest.raises(WarehouseConnectionError, match="commit outcome unknown"):
-            warehouse.acquire_fitbit_lease("owner", lease_seconds=120)
+            acquire_fitbit_lease(warehouse, "owner", lease_seconds=120)
         assert not warehouse.connection_usable
-        warehouse.release_fitbit_lease("owner")
+        release_fitbit_lease(warehouse, "owner")
         assert statements_after_loss == []
     finally:
         warehouse.connection = original

@@ -4,8 +4,10 @@ from contextlib import closing
 
 import pytest
 
-from personal_data_platform.biome import runtime
+from personal_data_platform.biome import motherduck, runtime
+from personal_data_platform.sources.fitbit.lease import acquire_fitbit_lease
 from personal_data_platform.sources.registry import get_source
+from personal_data_platform.storage import motherduck as storage
 from personal_data_platform.storage.motherduck import Warehouse, WarehouseConfig, connect
 from personal_data_platform.storage.warehouse import WarehouseConnectionError
 from tests.contract.test_mac_app_usage_collector import _collectors
@@ -24,7 +26,7 @@ def test_both_collectors_preserve_pending_until_real_warehouse_commit(
     path = str(tmp_path / "warehouse.duckdb")
     warehouse = Warehouse(connect(WarehouseConfig(path)))
     warehouse.migrate()
-    assert warehouse.acquire_fitbit_lease("fitbit", lease_seconds=600)
+    assert acquire_fitbit_lease(warehouse, "fitbit", lease_seconds=600)
     lease = warehouse.query_rows("SELECT * FROM ops.job_lock")
     ack = state.mark_loaded
     if failure == "ack":
@@ -34,19 +36,14 @@ def test_both_collectors_preserve_pending_until_real_warehouse_commit(
     if failure == "deadline":
         from types import SimpleNamespace
 
-        from personal_data_platform.sources.iphone_screen_time import motherduck as phone
-        from personal_data_platform.sources.mac_screen_time import motherduck as mac
-        from personal_data_platform.storage import motherduck
-
-        module = phone if index == 0 else mac
-        write = module.write_state
+        write = motherduck.write_state
 
         def expire(connection, *args, **kwargs):
             count = write(connection, *args, **kwargs)
-            monkeypatch.setattr(motherduck, "time", SimpleNamespace(monotonic=lambda: float("inf")))
+            monkeypatch.setattr(storage, "time", SimpleNamespace(monotonic=lambda: float("inf")))
             return count
 
-        monkeypatch.setattr(module, "write_state", expire)
+        monkeypatch.setattr(motherduck, "write_state", expire)
     if failure == "commit-after":
         connection = warehouse.connection
 

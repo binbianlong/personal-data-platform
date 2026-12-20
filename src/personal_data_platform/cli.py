@@ -19,18 +19,10 @@ def build_parser() -> argparse.ArgumentParser:
     migrate = commands.add_parser("migrate", help="initialize or update the current schema")
     migrate.add_argument("--database", help="local .duckdb or .db file; defaults to MotherDuck")
 
-    from personal_data_platform.sources.fitbit.cli import configure as configure_fitbit
-    from personal_data_platform.sources.iphone_screen_time.cli import configure as configure_iphone
-    from personal_data_platform.sources.mac_screen_time.cli import configure as configure_mac
-    from personal_data_platform.sources.owntracks.cli import configure as configure_owntracks
+    from personal_data_platform.sources.registry import registered_sources
 
-    configure_fitbit(
-        commands.add_parser("fitbit", help="receive and synchronize Fitbit health data")
-    )
-    configure_owntracks(commands.add_parser("owntracks", help="receive OwnTracks locations"))
-
-    configure_iphone(commands.add_parser("iphone-screen-time", help="collect iPhone Screen Time"))
-    configure_mac(commands.add_parser("mac-screen-time", help="collect Mac Screen Time"))
+    for source in registered_sources():
+        source.add_command(commands)
 
     # Only OwnTracks keeps replayable Raw: Screen Time uses its local pending queue and
     # Fitbit is re-acquired with `pdp fitbit sync`.
@@ -95,22 +87,8 @@ def _dispatch(args: argparse.Namespace) -> int:
         finally:
             warehouse.close()
         return 0
-    if args.command == "fitbit":
-        from personal_data_platform.sources.fitbit.cli import run
-
-        return run(args)
-    if args.command == "iphone-screen-time":
-        from personal_data_platform.sources.iphone_screen_time.cli import run
-
-        return run(args)
-    if args.command == "mac-screen-time":
-        from personal_data_platform.sources.mac_screen_time.cli import run
-
-        return run(args)
-    if args.command == "owntracks":
-        from personal_data_platform.sources.owntracks.cli import run as run_owntracks
-
-        return run_owntracks(args)
+    if "run" in args:
+        return _run_job(args.run, args)
     if args.command == "loader":
         from personal_data_platform.loader.job import run_loader_from_env
 

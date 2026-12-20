@@ -18,6 +18,7 @@ from personal_data_platform.network_diagnostics import network_phase, network_ru
 from personal_data_platform.storage.warehouse import Warehouse
 
 from .acquisition import AcquisitionRunner, acquisition_windows
+from .lease import acquire_fitbit_lease, release_fitbit_lease
 from .models import DATE_TYPES, Notification, Window
 from .notifications import decode_notification
 
@@ -269,7 +270,7 @@ class NotificationDrainer:
             if self.runner.monotonic() >= work_deadline:
                 summary.deferred += len(units)
                 return summary
-            acquired = warehouse.acquire_fitbit_lease(owner, lease_seconds=600)
+            acquired = acquire_fitbit_lease(warehouse, owner, lease_seconds=600)
             if not acquired:
                 summary.lock_unavailable = True
                 summary.deferred += len(units)
@@ -336,7 +337,7 @@ class NotificationDrainer:
             if warehouse is not None:
                 try:
                     if acquired and warehouse.connection_usable:
-                        warehouse.release_fitbit_lease(owner)
+                        release_fitbit_lease(warehouse, owner)
                 except Exception:
                     summary.failed += 1
                     LOGGER.exception("fitbit batch lease cleanup failed")

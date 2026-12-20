@@ -6,6 +6,7 @@ from dataclasses import replace
 
 import pytest
 
+from personal_data_platform.sources.fitbit.lease import acquire_fitbit_lease, release_fitbit_lease
 from personal_data_platform.sources.owntracks import motherduck
 from personal_data_platform.storage.motherduck import Warehouse, WarehouseConfig, connect
 from tests.integration.owntracks.test_owntracks_ingestion import location_store
@@ -38,13 +39,13 @@ def test_fitbit_lease_preserves_an_owner_from_the_previous_runtime(tmp_path) -> 
         warehouse.connection.execute(
             "INSERT INTO ops.job_lock VALUES ('loader', 'first', now() + INTERVAL '1 minute')"
         )
-        assert not warehouse.acquire_fitbit_lease("second", lease_seconds=60)
+        assert not acquire_fitbit_lease(warehouse, "second", lease_seconds=60)
 
-        warehouse.release_fitbit_lease("not-the-owner")
-        assert not warehouse.acquire_fitbit_lease("second", lease_seconds=60)
+        release_fitbit_lease(warehouse, "not-the-owner")
+        assert not acquire_fitbit_lease(warehouse, "second", lease_seconds=60)
 
-        warehouse.release_fitbit_lease("first")
-        assert warehouse.acquire_fitbit_lease("second", lease_seconds=60)
+        release_fitbit_lease(warehouse, "first")
+        assert acquire_fitbit_lease(warehouse, "second", lease_seconds=60)
     finally:
         warehouse.close()
 
@@ -58,7 +59,7 @@ def test_migration_and_location_load_are_idempotent():
         assert run_loader(store, warehouse, source=source).records == 1
         warehouse.migrate()
         assert run_loader(store, warehouse, source=source).skipped == 1
-        assert len(warehouse.location_point_ids()) == 1
+        assert len(motherduck.location_point_ids(warehouse)) == 1
         assert {r for r in warehouse.relation_names() if r.startswith("ops.")} == {
             "ops.job_lock",
             "ops.schema_migration",
@@ -87,7 +88,7 @@ def test_source_writer_failure_rolls_back_without_changing_existing_points(
         warehouse.migrate()
         kwargs = {"reprocess": True, "deadline": time.monotonic() + 10}
         if previously_loaded:
-            warehouse.load_object(raw, batch=batch, **kwargs)
+            motherduck.commit_location(warehouse, raw, batch, **kwargs)
         before = warehouse.query_rows("SELECT * FROM base.location_point")
         writer = motherduck.write_batch
 
@@ -97,9 +98,8 @@ def test_source_writer_failure_rolls_back_without_changing_existing_points(
 
         monkeypatch.setattr(motherduck, "write_batch", interrupted)
         with pytest.raises(RuntimeError, match="source failed"):
-            warehouse.load_object(
-                raw, batch=replace(batch, message={**batch.message, "lat": 36}), **kwargs
-            )
+            changed = replace(batch, message={**batch.message, "lat": 36})
+            motherduck.commit_location(warehouse, raw, changed, **kwargs)
         assert warehouse.query_rows("SELECT * FROM base.location_point") == before
         assert warehouse.connection_usable
 
@@ -112,5 +112,5 @@ def test_location_id_lookup_can_filter_current_event_without_fetching_full_inven
     with closing(Warehouse(connect(WarehouseConfig(":memory:")))) as warehouse:
         warehouse.migrate()
         run_loader(store, warehouse, source=source)
-        assert warehouse.location_point_ids([]) == set()
-        assert warehouse.location_point_ids([raw.logical_key, "absent"]) == {raw.logical_key}
+        assert source.loaded_ids(warehouse, []) == set()
+        assert source.loaded_ids(warehouse, [raw.logical_key, "absent"]) == {raw.logical_key}

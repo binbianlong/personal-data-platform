@@ -54,16 +54,16 @@ def test_loader_preserves_same_time_different_content_and_uses_filtered_base_ids
     store = Store()
     first, second = store.add(), store.add(lat=36)
     source = OwnTracksSource()
-    ids = warehouse.location_point_ids
+    loaded_ids = source.loaded_ids
     queried = []
 
-    def filtered(values=None):
-        assert values is not None, "event load must not fetch the full location table"
-        values = tuple(values)
-        queried.append(values)
-        return ids(values)
+    def filtered(warehouse, ids=None):
+        assert ids is not None, "event load must not fetch the full location table"
+        ids = tuple(ids)
+        queried.append(ids)
+        return loaded_ids(warehouse, ids)
 
-    monkeypatch.setattr(warehouse, "location_point_ids", filtered)
+    monkeypatch.setattr(source, "loaded_ids", filtered)
     assert run_loader_objects(store, warehouse, [first], source=source).records == 1
     assert run_loader(store, warehouse, source=source).skipped == 1
     assert run_loader(store, warehouse, source=source).skipped == 2
@@ -95,7 +95,7 @@ def test_delayed_delivery_preserves_a_reprocessed_point(warehouse, monkeypatch):
     run_loader(store, warehouse, source=source)
     warehouse.connection.execute("UPDATE base.location_point SET motion_activities=['cycling']")
     # A delivery that checked before the reprocess committed still sees the ID as missing.
-    monkeypatch.setattr(warehouse, "location_point_ids", lambda ids: set())
+    monkeypatch.setattr(source, "loaded_ids", lambda warehouse, ids: set())
     result = run_loader(store, warehouse, source=source)
     assert result.ok and result.records == 0
     assert warehouse.query_rows("SELECT motion_activities FROM base.location_point") == [
@@ -115,9 +115,10 @@ def test_corrupt_or_changed_raw_never_creates_base_row(warehouse, damage):
         from dataclasses import replace
 
         store.objects[raw.key] = replace(raw, storage_generation=13), store.objects[raw.key][1]
-    result = run_loader_objects(store, warehouse, [raw], source=OwnTracksSource())
+    source = OwnTracksSource()
+    result = run_loader_objects(store, warehouse, [raw], source=source)
     assert result.failed == 1
-    assert not warehouse.location_point_ids()
+    assert not source.loaded_ids(warehouse)
     assert not any(
         name.startswith("ops.") and name not in {"ops.job_lock", "ops.schema_migration"}
         for name in warehouse.relation_names()

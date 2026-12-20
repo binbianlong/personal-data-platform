@@ -14,13 +14,12 @@ from personal_data_platform.loader.job import run_loader
 from personal_data_platform.raw.models import RawObject
 from personal_data_platform.sources.contracts import (
     RawRepository,
-    SourceAdapter,
+    RawSource,
     list_source_raw,
     selected_prefixes,
     validate_observations,
-    validate_runtime_policy,
 )
-from personal_data_platform.sources.registry import get_source
+from personal_data_platform.sources.owntracks.adapter import OwnTracksSource
 from personal_data_platform.storage.factory import WarehouseConfig, open_warehouse
 from personal_data_platform.storage.warehouse import Warehouse
 
@@ -41,10 +40,7 @@ class _SnapshotRawRepository:
         return self.repository.get_raw(key, generation=generation)
 
 
-def rebuild_inventory(
-    observations: Iterable[RawObject], *, source: SourceAdapter | None = None
-) -> dict[str, object]:
-    source = source or get_source("owntracks")
+def rebuild_inventory(observations: Iterable[RawObject], *, source: RawSource) -> dict[str, object]:
     materialized = validate_observations(source, observations)
     creation_times = sorted(value.storage_created_at for value in materialized)
     return {
@@ -63,13 +59,6 @@ def rebuild_inventory(
         "last_storage_created_at": creation_times[-1].isoformat() if creation_times else None,
         "full_history_rebuild_guaranteed": False,
     }
-
-
-def _require_raw_rebuild_source(source: SourceAdapter) -> None:
-    if source.source_id != "owntracks":
-        raise ValueError(
-            "Screen Time full-history recovery requires a canonical base copy; pending files cannot rebuild its history"
-        )
 
 
 def validate_rebuild_target(target_db: str, production_db: str | None) -> None:
@@ -91,8 +80,8 @@ def run_rebuild(
     target_db: str,
     token: str,
     production_db: str | None,
+    source: RawSource,
     allow_partial_history: bool = False,
-    source: SourceAdapter | None = None,
     prefix: str | None = None,
     observations: Iterable[RawObject] | None = None,
 ) -> int:
@@ -101,8 +90,6 @@ def run_rebuild(
     if not allow_partial_history:
         raise ValueError("--allow-partial-history is required for a retention-limited rebuild")
     validate_rebuild_target(target_db, production_db)
-    source = source or get_source("owntracks")
-    _require_raw_rebuild_source(source)
     prefixes = selected_prefixes(source, prefix)
     snapshot = tuple(
         list_source_raw(repository, source, prefix)
@@ -139,8 +126,7 @@ def run_rebuild_from_env(
             raise ValueError("--target-db is required unless --dry-run is used")
         if not allow_partial_history:
             raise ValueError("--allow-partial-history is required when --target-db is used")
-    source = get_source("owntracks")
-    validate_runtime_policy(source)
+    source = OwnTracksSource()
     adc = RebuildADCConfig.from_env()
     with temporary_environment({"GOOGLE_APPLICATION_CREDENTIALS": str(adc.credentials_path)}):
         repository = source.repository_from_env()

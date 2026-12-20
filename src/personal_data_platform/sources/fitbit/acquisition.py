@@ -12,13 +12,10 @@ from zoneinfo import ZoneInfo
 
 from personal_data_platform.loader.deadline import interrupt_after
 from personal_data_platform.network_diagnostics import network_phase
-from personal_data_platform.storage.warehouse import (
-    Warehouse,
-    WarehouseConnectionError,
-    WarehouseLeaseError,
-)
+from personal_data_platform.storage.warehouse import Warehouse, WarehouseConnectionError
 
 from .api import HealthClient, HealthError
+from .lease import FitbitLeaseLost, require_fitbit_lease
 from .models import (
     DATE_TYPES,
     AcquisitionMode,
@@ -28,6 +25,7 @@ from .models import (
     Window,
     WriteResult,
 )
+from .motherduck import commit_fitbit_snapshot
 
 LOGGER = logging.getLogger(__name__)
 
@@ -156,7 +154,7 @@ class AcquisitionRunner:
     def _check(self, warehouse: Warehouse, owner: str, deadline: float) -> float:
         seconds = self._remaining(deadline)
         try:
-            warehouse.require_fitbit_lease(owner, remaining_seconds=max(1, int(seconds)))
+            require_fitbit_lease(warehouse, owner, remaining_seconds=max(1, int(seconds)))
         except RuntimeError:
             raise AcquisitionDeferred("Fitbit lease ownership lost") from None
         return seconds
@@ -284,13 +282,14 @@ class AcquisitionRunner:
         deadline: float,
     ) -> WriteResult:
         try:
-            return warehouse.commit_fitbit_snapshot(
+            return commit_fitbit_snapshot(
+                warehouse,
                 acquisition,
                 owner_id=owner,
                 deadline=deadline,
                 monotonic=self.monotonic,
             )
-        except WarehouseLeaseError:
+        except FitbitLeaseLost:
             raise AcquisitionDeferred("Fitbit lease ownership lost") from None
         except TimeoutError as error:
             raise AcquisitionDeferred(str(error)) from None

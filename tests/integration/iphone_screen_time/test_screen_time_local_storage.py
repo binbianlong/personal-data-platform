@@ -8,7 +8,6 @@ from personal_data_platform.biome.raw import encode_segment_envelope
 from personal_data_platform.loader.models import RawDecodeError
 from personal_data_platform.sources.iphone_screen_time.adapter import IPhoneScreenTimeSource
 from personal_data_platform.sources.iphone_screen_time.runtime import load_pending
-from personal_data_platform.sources.iphone_screen_time.storage import LocalRepository
 from tests.screen_time_helpers import NOW, ScreenTimeWarehouse, event, segb
 
 
@@ -51,22 +50,6 @@ def test_crash_retry_keeps_bytes_and_oldest_pending_prevents_overtake(tmp_path, 
         "SELECT bundle_id, is_valid FROM base.iphone_screen_time_event ORDER BY bundle_id"
     ) == [("first", True), ("second", True)]
     assert list(state.payload_directory.glob("*.gz")) == []
-    warehouse.close()
-
-
-def test_pending_only_repository_drops_bytes_after_confirmed_ack(tmp_path):
-    state = CollectorState(tmp_path / "collector.db", source_id="iphone_screen_time")
-    p = prepare(state)
-    repo = LocalRepository(state=state, source=IPhoneScreenTimeSource())
-    assert len(list(repo.list_raw("raw/iphone_screen_time/"))) == 1
-    assert repo.get_raw(p.identity.object_key, generation=1) == p.compressed_payload
-    with pytest.raises(ValueError, match="generation"):
-        repo.get_raw(p.identity.object_key, generation=2)
-    warehouse = ScreenTimeWarehouse()
-    load_pending(state, warehouse)
-    assert list(repo.list_raw("raw/iphone_screen_time/")) == []
-    with pytest.raises(ValueError, match="unavailable"):
-        repo.get_raw(p.identity.object_key, generation=1)
     warehouse.close()
 
 

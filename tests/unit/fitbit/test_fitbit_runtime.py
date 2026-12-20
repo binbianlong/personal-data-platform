@@ -63,12 +63,13 @@ def test_daily_repair_uses_two_completed_tokyo_days_without_device_cursor(
 
     from personal_data_platform.sources.fitbit import runtime
     from personal_data_platform.sources.fitbit.acquisition import AcquisitionSummary
+    from personal_data_platform.sources.fitbit.lease import acquire_fitbit_lease
     from personal_data_platform.sources.fitbit.models import DATE_TYPES
     from personal_data_platform.storage.motherduck import Warehouse
 
     warehouse = Warehouse(duckdb.connect())
     warehouse.migrate()
-    warehouse.acquire_fitbit_lease("daily", lease_seconds=7500)
+    acquire_fitbit_lease(warehouse, "daily", lease_seconds=7500)
     calls = []
 
     class Runner:

@@ -4,6 +4,7 @@ from contextlib import closing
 import pytest
 from fastapi.testclient import TestClient
 
+from personal_data_platform.sources.fitbit.lease import acquire_fitbit_lease
 from personal_data_platform.sources.fitbit.models import Notification
 from personal_data_platform.sources.fitbit.service import create_worker_app
 from tests.integration.fitbit.helpers import drain_notification, drainer
@@ -90,7 +91,7 @@ def test_drain_busy_preserves_owner_and_expired_lease_can_retry(
     worker = TestClient(create_worker_app(drainer=drainer(runner, subscriber)))
     with closing(factory()) as warehouse:
         warehouse.migrate()
-        warehouse.acquire_fitbit_lease("daily", lease_seconds=7500)
+        acquire_fitbit_lease(warehouse, "daily", lease_seconds=7500)
     caplog.set_level("INFO", logger="personal_data_platform.sources.fitbit")
 
     response = worker.post("/notifications/fitbit/drain")

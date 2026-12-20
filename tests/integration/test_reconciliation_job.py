@@ -2,46 +2,47 @@
 
 import json
 import logging
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
 
 from personal_data_platform.daily import job
+from personal_data_platform.loader import reconciliation
 from personal_data_platform.logging_config import configure_logging
+from personal_data_platform.sources.fitbit import lease, runtime
+from personal_data_platform.sources.fitbit.acquisition import AcquisitionSummary
+from personal_data_platform.sources.fitbit.models import Window
 from personal_data_platform.sources.registry import get_source
 from personal_data_platform.storage.motherduck import Warehouse, WarehouseConfig, connect
 from personal_data_platform.storage.warehouse import WarehouseConnectionError
 
+# What breaks, and the stage the terminal event reports for it.
+FAILED_STAGES = {
+    "urls": "startup",
+    "config": "startup",
+    "open": "startup",
+    "migrate": "migration",
+    "acquire": "fitbit",
+    "busy": None,
+    "busy-owntracks": "owntracks",
+    "fitbit": "fitbit",
+    "fitbit-exception": "fitbit",
+    "fitbit-connection": "fitbit",
+    "release": "fitbit",
+    "owntracks": "owntracks",
+    "owntracks-exception": "owntracks",
+    "missing-relation": "iphone_screen_time",
+    "relation-query": "iphone_screen_time",
+    "steps_heatmap": None,
+    "heartbeat": "heartbeat",
+    "close": "close",
+    "none": None,
+}
 
-@pytest.mark.parametrize(
-    "failure",
-    [
-        "urls",
-        "policy",
-        "config",
-        "open",
-        "migrate",
-        "acquire",
-        "busy",
-        "busy-owntracks",
-        "fitbit",
-        "fitbit-exception",
-        "fitbit-connection",
-        "fitbit-dataclass",
-        "owntracks",
-        "owntracks-exception",
-        "missing-relation",
-        "relation-query",
-        "steps_heatmap",
-        "heartbeat",
-        "release",
-        "close",
-        "none",
-    ],
-)
+
+@pytest.mark.parametrize("failure", FAILED_STAGES)
 def test_daily_terminal_event_includes_all_available_outcomes(monkeypatch, capfd, failure):
-    from personal_data_platform.sources.fitbit import runtime
-
     configure_logging()
     monkeypatch.setenv("MOTHERDUCK_DATABASE", "test")
     monkeypatch.setenv("PDP_PROFILE_BUCKET", "profile")
@@ -57,41 +58,33 @@ def test_daily_terminal_event_includes_all_available_outcomes(monkeypatch, capfd
     def broken(*a, **kw):
         raise RuntimeError("injected failure")
 
-    def run_stage(name, kwargs):
-        if name == "fitbit":
-            warehouse.require_fitbit_lease(kwargs["lease_owner"])
-        elif name == "owntracks":
-            expected = "competitor" if failure.startswith("busy") else None
-            assert warehouse.query_value("SELECT owner_id FROM ops.job_lock") == expected
+    def run_stage(name):
         phases.append(name)
         if failure == name + "-exception":
             broken()
-        return SimpleNamespace(
-            ok=failure not in (name, "busy-" + name), details={"raw_object_count": 3}
-        )
+        return failure not in (name, "busy-" + name)
 
     monkeypatch.setattr(job, "open_warehouse", lambda config=None: warehouse)
     monkeypatch.setattr(warehouse, "close", lambda: None)
 
-    def repair(**kw):
+    def repair(*, now, warehouse, lease_owner, timeout_seconds):
+        lease.require_fitbit_lease(warehouse, lease_owner)
         if failure == "fitbit-connection":
             warehouse.connection_usable = False
             raise WarehouseConnectionError("injected connection failure")
-        if failure == "fitbit-dataclass":
-            from datetime import UTC, datetime, timedelta
-
-            from personal_data_platform.sources.fitbit.acquisition import AcquisitionSummary
-            from personal_data_platform.sources.fitbit.models import Window
-
-            now = datetime.now(UTC)
-            return AcquisitionSummary(
-                failed_scopes=1, first_incomplete=Window("steps", now, now + timedelta(hours=1))
-            )
-        return run_stage("fitbit", kw)
+        if run_stage("fitbit"):
+            return AcquisitionSummary(completed_scopes=1)
+        incomplete = Window("steps", now - timedelta(hours=1), now)
+        return AcquisitionSummary(failed_scopes=1, first_incomplete=incomplete)
 
     monkeypatch.setattr(runtime, "run_daily_repair", repair)
 
-    monkeypatch.setattr(job, "reconcile_owntracks", lambda *a, **kw: run_stage("owntracks", kw))
+    def reconcile(repository, warehouse, *, source, deadline):
+        expected = "competitor" if failure.startswith("busy") else None
+        assert warehouse.query_value("SELECT owner_id FROM ops.job_lock") == expected
+        return SimpleNamespace(ok=run_stage("owntracks"), details={"raw_object_count": 3})
+
+    monkeypatch.setattr(reconciliation, "reconcile_raw", reconcile)
     monkeypatch.setattr(type(get_source("owntracks")), "repository_from_env", lambda _: object())
     monkeypatch.setattr(job, "publish_http_heartbeat", lambda *a: pings.append(a))
 
@@ -108,8 +101,6 @@ def test_daily_terminal_event_includes_all_available_outcomes(monkeypatch, capfd
         monkeypatch.setattr(warehouse, "close", broken)
     if failure == "urls":
         monkeypatch.setattr(job, "daily_heartbeat_urls", broken)
-    if failure == "policy":
-        monkeypatch.setattr(job, "validate_runtime_policy", broken)
     if failure == "config":
         monkeypatch.delenv("MOTHERDUCK_DATABASE")
     if failure == "open":
@@ -117,9 +108,9 @@ def test_daily_terminal_event_includes_all_available_outcomes(monkeypatch, capfd
     if failure == "migrate":
         monkeypatch.setattr(warehouse, "migrate", broken)
     if failure == "acquire":
-        monkeypatch.setattr(warehouse, "acquire_fitbit_lease", broken)
+        monkeypatch.setattr(lease, "acquire_fitbit_lease", broken)
     if failure.startswith("busy"):
-        warehouse.acquire_fitbit_lease("competitor", lease_seconds=7500)
+        lease.acquire_fitbit_lease(warehouse, "competitor", lease_seconds=7500)
     if failure == "missing-relation":
         warehouse.connection.execute("DROP VIEW marts.daily_iphone_screen_time_total")
     if failure == "relation-query":
@@ -129,7 +120,7 @@ def test_daily_terminal_event_includes_all_available_outcomes(monkeypatch, capfd
     if failure == "heartbeat":
         monkeypatch.setattr(job, "publish_http_heartbeat", broken)
     if failure == "release":
-        monkeypatch.setattr(warehouse, "release_fitbit_lease", broken)
+        monkeypatch.setattr(lease, "release_fitbit_lease", broken)
     try:
         result = job.run_daily_from_env()
         assert result == int(failure not in {"none", "busy", "steps_heatmap"})
@@ -151,22 +142,34 @@ def test_daily_terminal_event_includes_all_available_outcomes(monkeypatch, capfd
         assert "dbt" not in summary
         assert summary["run_id"] == events[0]["summary"]["run_id"]
         assert summary["target_date"] and summary["started_at"] and summary["completed_at"]
-        assert (
-            summary["failed_stage"] is None
-            if failure in {"none", "busy", "steps_heatmap"}
-            else summary["failed_stage"] is not None
-        )
+        assert summary["failed_stage"] == FAILED_STAGES[failure]
         if "owntracks" in phases and failure != "owntracks-exception":
-            assert summary["owntracks"] == {"raw_object_count": 3}
-        if failure in {"fitbit", "fitbit-dataclass", "owntracks"}:
-            assert summary["failed_stage"] == ("owntracks" if failure == "owntracks" else "fitbit")
-            assert summary["owntracks"] == {"raw_object_count": 3}
+            assert summary["owntracks"] == {
+                "raw_object_count": 3,
+                "missing_relations": [],
+                "failed_relation_queries": [],
+            }
+        if failure in {"fitbit", "owntracks"}:
+            # A source that reports a failure does not keep the remaining sources from running.
+            assert phases == ["fitbit", "owntracks"]
             for source_id in ("iphone_screen_time", "mac_screen_time"):
                 assert summary[source_id]["missing_relations"] == []
-            assert "steps_heatmap" not in phases
+        if failure == "fitbit":
+            assert summary["fitbit"]["failed_scopes"] == 1
+            assert datetime.fromisoformat(summary["fitbit"]["first_incomplete"]["end"])
         if failure in {"fitbit-exception", "fitbit-connection"}:
-            assert summary["failed_stage"] == "fitbit"
             assert "owntracks" not in phases
+        if failure in {"missing-relation", "relation-query"}:
+            relation = "marts.daily_iphone_screen_time_total"
+            missing, failed = (
+                ([relation], []) if failure == "missing-relation" else ([], [relation])
+            )
+            assert summary["iphone_screen_time"] == {
+                "collector_liveness": "local_logs",
+                "missing_relations": missing,
+                "failed_relation_queries": failed,
+            }
+            assert summary["mac_screen_time"]["missing_relations"] == []
         if failure in {"none", "steps_heatmap"}:
             # The heartbeat precedes the decorative profile image and survives its failure.
             assert summary["steps_heatmap"] == (
@@ -186,8 +189,6 @@ def test_daily_terminal_event_includes_all_available_outcomes(monkeypatch, capfd
             assert summary["fitbit"] == {"status": "deferred", "reason": "lease_busy"}
             for source_id in ("iphone_screen_time", "mac_screen_time"):
                 assert summary[source_id]["missing_relations"] == []
-            if failure == "busy-owntracks":
-                assert summary["failed_stage"] == "owntracks"
             assert warehouse.query_value("SELECT owner_id FROM ops.job_lock") == "competitor"
     finally:
         warehouse.connection.close()

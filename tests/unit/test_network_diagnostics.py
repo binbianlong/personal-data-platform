@@ -180,14 +180,19 @@ def test_nested_runs_share_outer_profile(counter):
 
 
 def test_warehouse_profiles_connect_schema_and_lock_without_changing_results(counter):
+    from personal_data_platform.sources.fitbit.lease import (
+        acquire_fitbit_lease,
+        release_fitbit_lease,
+        require_fitbit_lease,
+    )
     from personal_data_platform.storage.motherduck import Warehouse, WarehouseConfig, connect
 
     with net.network_run("test") as profile:
         warehouse = Warehouse(connect(WarehouseConfig(":memory:")))
         warehouse.migrate()
-        assert warehouse.acquire_fitbit_lease("owner", lease_seconds=600)
-        warehouse.require_fitbit_lease("owner")
-        warehouse.release_fitbit_lease("owner")
+        assert acquire_fitbit_lease(warehouse, "owner", lease_seconds=600)
+        require_fitbit_lease(warehouse, "owner")
+        release_fitbit_lease(warehouse, "owner")
         assert warehouse.query_value("SELECT count(*) FROM ops.job_lock") == 0
         warehouse.close()
     phases = {row["phase"] for row in profile.summary()["phases"]}
