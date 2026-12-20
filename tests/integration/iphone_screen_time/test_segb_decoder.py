@@ -7,13 +7,11 @@ from datetime import UTC, datetime
 import pytest
 
 from personal_data_platform.biome.models import SegmentDecodeError
-from personal_data_platform.sources.iphone_screen_time.parser import parse_segb_bytes
-from personal_data_platform.sources.iphone_screen_time.raw import (
-    ScreenTimeRawIdentity,
-    parse_raw_object_key,
-    sha256_hex,
-)
+from personal_data_platform.biome.raw import ScreenTimeRawIdentity, sha256_hex
+from personal_data_platform.sources.iphone_screen_time.adapter import IPhoneScreenTimeSource
 from tests.screen_time_helpers import Repository, event, segb
+
+SOURCE = IPhoneScreenTimeSource()
 
 
 def _varint(value: int) -> bytes:
@@ -64,19 +62,20 @@ def _segb_v2_with_written_and_deleted(payload: bytes) -> bytes:
 def test_pinned_ccl_segb_decodes_shared_offset_trailer_entries() -> None:
     segment = _segb_v2_with_written_and_deleted(_app_in_focus_payload())
     identity = ScreenTimeRawIdentity(
+        source_id="iphone_screen_time",
         device_key="b" * 64,
         stream="app-in-focus",
         segment_key="c" * 64,
         observed_at=datetime(2026, 8, 27, tzinfo=UTC),
         sha256=sha256_hex(segment),
     )
-    raw = parse_raw_object_key(
+    raw = SOURCE.parse_raw_key(
         identity.object_key,
         storage_created_at=datetime(2026, 8, 27, 1, tzinfo=UTC),
         storage_generation=1,
     )
 
-    records = parse_segb_bytes(raw, segment)
+    records = SOURCE.parse_segment(raw, segment)
 
     assert len(records) == 2
     assert records[0].record_offset == records[1].record_offset
@@ -97,7 +96,7 @@ def test_unknown_trailer_state_rejects_entire_segment(state, mixed):
     raw = Repository().add("100", segment)
 
     with pytest.raises(SegmentDecodeError, match="unsupported SEGB record state"):
-        parse_segb_bytes(raw, segment)
+        SOURCE.parse_segment(raw, segment)
 
 
 @pytest.mark.parametrize("state", [99, -1, 2])
@@ -106,7 +105,7 @@ def test_unknown_state_is_rejected_even_without_a_data_offset(state):
     raw = Repository().add("100", segment)
 
     with pytest.raises(SegmentDecodeError, match="unsupported SEGB record state"):
-        parse_segb_bytes(raw, segment)
+        SOURCE.parse_segment(raw, segment)
 
 
 @pytest.mark.parametrize("state", [0, 4])
@@ -121,7 +120,7 @@ def test_known_empty_trailer_slots_remain_supported(state, with_event):
     segment = bytes(segment)
     raw = Repository().add("100", segment)
 
-    records = parse_segb_bytes(raw, segment)
+    records = SOURCE.parse_segment(raw, segment)
 
     assert [record.bundle_id for record in records] == (["app.valid"] if with_event else [])
 
@@ -132,11 +131,11 @@ def test_invalid_trailer_extent_is_rejected(count):
     raw = Repository().add("100", segment)
 
     with pytest.raises(SegmentDecodeError):
-        parse_segb_bytes(raw, segment)
+        SOURCE.parse_segment(raw, segment)
 
 
 def test_empty_segment_without_trailer_entries_remains_supported():
     segment = struct.pack("<4sid16s", b"SEGB", 0, 0.0, b"\0" * 16)
     raw = Repository().add("100", segment)
 
-    assert parse_segb_bytes(raw, segment) == []
+    assert SOURCE.parse_segment(raw, segment) == []

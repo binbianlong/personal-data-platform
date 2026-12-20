@@ -7,13 +7,13 @@ from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 
 from personal_data_platform.biome.models import ParsedScreenTimeRecord
-from personal_data_platform.raw.models import RawObject
-from personal_data_platform.sources.iphone_screen_time import raw as phone_raw
-from personal_data_platform.sources.iphone_screen_time.raw import (
+from personal_data_platform.biome.raw import (
+    ScreenTimeRawIdentity,
     encode_segment_envelope,
+    parse_raw_object_key,
     sha256_hex,
 )
-from personal_data_platform.sources.mac_screen_time import raw as mac_raw
+from personal_data_platform.raw.models import RawObject
 
 NOW = datetime(2026, 9, 13, tzinfo=UTC)
 
@@ -94,16 +94,20 @@ class Repository:
         stream="app-in-focus",
     ):
         value = encode_segment_envelope(segment, kind=kind)
-        codec = mac_raw if stream == "app-usage" else phone_raw
-        identity = codec.ScreenTimeRawIdentity(
+        source_id = "mac_screen_time" if stream == "app-usage" else "iphone_screen_time"
+        identity = ScreenTimeRawIdentity(
+            source_id=source_id,
             device_key=device,
             stream=stream,
             segment_key=logical or sha256_hex((kind + name).encode()),
             observed_at=NOW + timedelta(seconds=len(self.objects)),
             sha256=sha256_hex(value),
         )
-        raw = codec.parse_raw_object_key(
-            identity.object_key, storage_created_at=NOW, storage_generation=1
+        raw = parse_raw_object_key(
+            identity.object_key,
+            source_id=source_id,
+            storage_created_at=NOW,
+            storage_generation=1,
         )
         self.objects[raw.key] = raw, gzip.compress(value, mtime=0)
         return raw

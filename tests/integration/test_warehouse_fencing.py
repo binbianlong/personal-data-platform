@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 import duckdb
 import pytest
 
+from personal_data_platform.biome.models import ScreenTimeBatch
 from personal_data_platform.biome.motherduck import commit_snapshot, has_events
 from personal_data_platform.sources.fitbit import lease
 from personal_data_platform.sources.fitbit.lease import (
@@ -15,7 +16,6 @@ from personal_data_platform.sources.fitbit.lease import (
     release_fitbit_lease,
     require_fitbit_lease,
 )
-from personal_data_platform.sources.iphone_screen_time.batch import IPhoneScreenTimeBatch
 from personal_data_platform.storage.motherduck import Warehouse, WarehouseConfig, connect
 from personal_data_platform.storage.warehouse import WarehouseConnectionError
 from tests.screen_time_helpers import _raw, _record
@@ -31,7 +31,7 @@ def warehouse():
 
 def test_screen_commit_is_independent_of_fitbit_lease_and_has_events_whitelist(warehouse):
     raw = _raw()
-    batch = IPhoneScreenTimeBatch([_record(raw)])
+    batch = ScreenTimeBatch([_record(raw)], parser_version="app-in-focus-v1")
     assert not has_events(warehouse, source_id=raw.source_id)
     with pytest.raises(ValueError):
         has_events(warehouse, source_id="location_point")
@@ -112,7 +112,7 @@ def test_uncertain_screen_transaction_stops_connection(warehouse, monkeypatch, p
             commit_snapshot(
                 warehouse,
                 _raw(),
-                IPhoneScreenTimeBatch([_record(_raw())]),
+                ScreenTimeBatch([_record(_raw())], parser_version="app-in-focus-v1"),
                 invalidated_event_keys=(),
                 deadline=time.monotonic() + 10,
             )

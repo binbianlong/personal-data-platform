@@ -10,7 +10,7 @@ from personal_data_platform.config import ConfigurationError
 KEYCHAIN_SERVICE = "personal-data-platform"
 
 
-def _env_or_keychain(environ: Mapping[str, str], env_name: str, account: str) -> str:
+def env_or_keychain(environ: Mapping[str, str], env_name: str, account: str) -> str:
     value = environ.get(env_name, "").strip()
     if value:
         return value

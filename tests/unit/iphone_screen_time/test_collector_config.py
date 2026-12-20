@@ -4,8 +4,11 @@ from unittest.mock import Mock
 
 import pytest
 
+from personal_data_platform.biome.config import CollectorSettings, read_pseudonym_key
 from personal_data_platform.config import ConfigurationError
-from personal_data_platform.sources.iphone_screen_time.config import CollectorConfig
+from personal_data_platform.sources.iphone_screen_time.adapter import IPhoneScreenTimeSource
+
+SOURCE = IPhoneScreenTimeSource()
 
 
 def _environment(tmp_path: Path) -> dict[str, str]:
@@ -19,10 +22,10 @@ def _environment(tmp_path: Path) -> dict[str, str]:
 
 
 def test_collector_configuration_loads_allowlist_without_raw_device_ids(tmp_path) -> None:
-    config = CollectorConfig.from_env(_environment(tmp_path))
+    settings = CollectorSettings.from_env(SOURCE, _environment(tmp_path))
 
-    assert config.device_allowlist == frozenset({"a" * 64, "b" * 64})
-    assert config.pseudonym_key == bytes.fromhex("11" * 32)
+    assert settings.device_keys == {"a" * 64, "b" * 64}
+    assert read_pseudonym_key(SOURCE, _environment(tmp_path)) == bytes.fromhex("11" * 32)
 
 
 def test_collection_requires_nonempty_device_allowlist(tmp_path) -> None:
@@ -30,19 +33,16 @@ def test_collection_requires_nonempty_device_allowlist(tmp_path) -> None:
     environment["PDP_IPHONE_SCREEN_TIME_DEVICE_ALLOWLIST"] = ""
 
     with pytest.raises(ConfigurationError, match="DEVICE_ALLOWLIST is required"):
-        CollectorConfig.from_env(environment)
+        CollectorSettings.from_env(SOURCE, environment)
 
 
 def test_devices_command_configuration_can_load_before_allowlist_is_chosen(tmp_path) -> None:
     environment = _environment(tmp_path)
     environment.pop("PDP_IPHONE_SCREEN_TIME_DEVICE_ALLOWLIST")
 
-    config = CollectorConfig.from_env(
-        environment,
-        require_allowlist=False,
-    )
+    settings = CollectorSettings.from_env(SOURCE, environment, require_devices=False)
 
-    assert config.device_allowlist == frozenset()
+    assert settings.device_keys == frozenset()
 
 
 def test_collector_reads_existing_keychain_secret_in_python_process(tmp_path, monkeypatch) -> None:
@@ -72,7 +72,5 @@ def test_collector_reads_existing_keychain_secret_in_python_process(tmp_path, mo
     environment = _environment(tmp_path)
     environment.pop("PDP_IPHONE_SCREEN_TIME_PSEUDONYM_KEY_HEX")
 
-    config = CollectorConfig.from_env(environment)
-
-    assert config.pseudonym_key == bytes.fromhex("42" * 32)
+    assert read_pseudonym_key(SOURCE, environment) == bytes.fromhex("42" * 32)
     native_library.SecKeychainItemFreeContent.assert_called_once()

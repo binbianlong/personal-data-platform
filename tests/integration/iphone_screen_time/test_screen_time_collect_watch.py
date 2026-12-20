@@ -3,10 +3,10 @@ from contextlib import closing
 
 import pytest
 
-from personal_data_platform.biome import runtime as biome_runtime
+from personal_data_platform.biome import runtime
 from personal_data_platform.biome.collector_state import CollectorState
-from personal_data_platform.sources.iphone_screen_time import runtime
-from personal_data_platform.sources.iphone_screen_time.raw import build_device_key
+from personal_data_platform.biome.raw import build_device_key
+from personal_data_platform.sources.iphone_screen_time.adapter import IPhoneScreenTimeSource
 from personal_data_platform.storage.factory import WarehouseConfig
 from tests.screen_time_helpers import ScreenTimeWarehouse as Warehouse
 from tests.screen_time_helpers import event, segb
@@ -39,7 +39,7 @@ def test_watch_initializes_schema_once_and_recovers_pending(tmp_path, monkeypatc
     }.items():
         monkeypatch.setenv(name, value)
     warehouse_config = WarehouseConfig(str(tmp_path / "warehouse.duckdb"))
-    monkeypatch.setattr(runtime, "warehouse_config", lambda: warehouse_config)
+    monkeypatch.setattr(runtime, "read_warehouse_config", lambda _: warehouse_config)
     with closing(Warehouse(warehouse_config.database)) as warehouse:
         warehouse.migrate()
 
@@ -69,11 +69,11 @@ def test_watch_initializes_schema_once_and_recovers_pending(tmp_path, monkeypatc
         if len(scans) == 3:
             raise KeyboardInterrupt
 
-    monkeypatch.setattr(biome_runtime, "open_warehouse", open_connection)
+    monkeypatch.setattr(runtime, "open_warehouse", open_connection)
     monkeypatch.setattr(Warehouse, "migrate", migrate)
-    monkeypatch.setattr(biome_runtime.time, "sleep", next_scan)
+    monkeypatch.setattr(runtime.time, "sleep", next_scan)
 
-    assert runtime.collect(watch=True) == 0
+    assert runtime.run_collector(IPhoneScreenTimeSource(), watch=True) == 0
     assert len(migrations) == (2 if failure == "migration" else 1)
     assert scans == ([1, 0, 0] if failure is not None else [0, 0, 0])
     warehouse = Warehouse(warehouse_config.database)

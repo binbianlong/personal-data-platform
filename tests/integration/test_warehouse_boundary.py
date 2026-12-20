@@ -6,12 +6,10 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from personal_data_platform.biome.models import ScreenTimeBatch
 from personal_data_platform.biome.motherduck import commit_snapshot
 from personal_data_platform.sources.fitbit.lease import acquire_fitbit_lease
 from personal_data_platform.sources.fitbit.models import Record, Snapshot, Window
-from personal_data_platform.sources.iphone_screen_time.batch import (
-    IPhoneScreenTimeBatch as ScreenTimeBatch,
-)
 from personal_data_platform.storage.motherduck import Warehouse, WarehouseConfig, connect
 from tests.screen_time_helpers import _raw, _record
 
@@ -27,7 +25,7 @@ def test_raw_batch_cannot_take_control_of_database_execution():
             commit_snapshot(
                 warehouse,
                 _raw(),
-                DataBatch([_record(_raw())]),
+                DataBatch([_record(_raw())], parser_version="app-in-focus-v1"),
                 invalidated_event_keys=(),
                 deadline=time.monotonic() + 10,
             )

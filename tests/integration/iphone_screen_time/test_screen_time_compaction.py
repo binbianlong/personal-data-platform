@@ -32,7 +32,7 @@ class CorrectedSource(IPhoneScreenTimeSource):
 
     def decode(self, raw, payload):
         batch = super().decode(raw, payload)
-        return replace(batch, records=[], parser_version_override=self.parser_version)
+        return replace(batch, records=[])
 
 
 def test_parser_correction_does_not_invalidate_other_segment_copy(tmp_path):

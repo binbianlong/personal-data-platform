@@ -12,12 +12,11 @@ from personal_data_platform.biome.collector import (
     list_segment_files,
     select_completed_segments,
 )
+from personal_data_platform.biome.raw import RAW_SCHEMA_VERSION, sha256_hex
 from personal_data_platform.raw.models import RawObject
 
-from .parser import parse_segb_bytes
-from .raw import APP_USAGE_STREAM, RAW_SCHEMA_VERSION, sha256_hex
+from .adapter import MacScreenTimeSource
 
-DEFAULT_MAC_DIRECTORY = Path.home() / "Library/Biome/streams/restricted/ScreenTime.AppUsage/local"
 _INSPECTION_TIME = datetime(1970, 1, 1, tzinfo=UTC)
 
 
@@ -26,6 +25,7 @@ def inspect_mac_directory(directory: Path) -> dict[str, object]:
     directory = directory.expanduser()
     if not directory.is_dir():
         raise CollectorSourceError(f"Mac AppUsage directory is not readable: {directory}")
+    source = MacScreenTimeSource()
     segments = list_segment_files(directory)
     completed = select_completed_segments(segments)
     record_counts: Counter[str] = Counter()
@@ -38,17 +38,17 @@ def inspect_mac_directory(directory: Path) -> dict[str, object]:
             segment = _read_stable_bytes(path)
             raw = RawObject(
                 key=f"local/{relative_path}",
-                source_id="mac_screen_time",
+                source_id=source.source_id,
                 schema_version=RAW_SCHEMA_VERSION,
                 subject_key="local-mac-inspection",
-                stream=APP_USAGE_STREAM,
+                stream=source.stream,
                 logical_key=relative_path,
                 observed_at=_INSPECTION_TIME,
                 sha256=sha256_hex(segment),
                 storage_created_at=_INSPECTION_TIME,
                 storage_generation=1,
             )
-            records = parse_segb_bytes(
+            records = source.parse_segment(
                 raw,
                 segment,
                 segment_kind="tombstones" if path.parent.name == "tombstone" else "events",

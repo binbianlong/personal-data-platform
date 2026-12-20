@@ -6,16 +6,13 @@ import pytest
 
 from personal_data_platform.biome.collector import CollectorSourceError, ScreenTimeCollector
 from personal_data_platform.biome.collector_state import CollectorState
+from personal_data_platform.biome.raw import build_device_key, decode_segment_envelope
+from personal_data_platform.biome.runtime import load_pending
 from personal_data_platform.loader.models import RawDecodeError
 from personal_data_platform.sources.iphone_screen_time.adapter import IPhoneScreenTimeSource
 from personal_data_platform.sources.iphone_screen_time.collector import (
     BiomeScreenTimeSource,
 )
-from personal_data_platform.sources.iphone_screen_time.raw import (
-    build_device_key,
-    decode_segment_envelope,
-)
-from personal_data_platform.sources.iphone_screen_time.runtime import load_pending
 from tests.screen_time_helpers import ScreenTimeWarehouse, event, segb
 
 SECRET = b"x" * 32
@@ -55,7 +52,7 @@ def test_a_b_a_and_unchanged_snapshot_are_durable_and_idempotent(tmp_path):
             (remote / "100").write_bytes(segb(event(bundle))[0])
             collector.collect_once(parser_version=IPhoneScreenTimeSource.parser_version)
             keys.append(state.pending()[0].identity.object_key)
-            load_pending(state, wh)
+            load_pending(state, wh, source=IPhoneScreenTimeSource())
             assert state.pending() == []
         assert len(set(keys)) == 3
         assert (
@@ -107,7 +104,7 @@ def test_crc_valid_unsupported_payload_remains_pending_for_parser_recovery(tmp_p
     wh.migrate()
     try:
         with pytest.raises(RawDecodeError):
-            load_pending(state, wh)
+            load_pending(state, wh, source=IPhoneScreenTimeSource())
         assert [p.identity.object_key for p in state.pending()] == [pending.identity.object_key]
         saved = gzip.decompress(state.pending()[0].compressed_payload)
         assert decode_segment_envelope(saved)[0] == body
@@ -123,10 +120,10 @@ def test_competing_local_collector_preserves_pending(tmp_path):
     wh.migrate()
     try:
         with state.lock(), pytest.raises(RuntimeError, match="collector already running"):
-            load_pending(state, wh)
+            load_pending(state, wh, source=IPhoneScreenTimeSource())
         assert len(state.pending()) == 1
         assert wh.query_value("SELECT count(*) FROM base.iphone_screen_time_event") == 0
-        load_pending(state, wh)
+        load_pending(state, wh, source=IPhoneScreenTimeSource())
         assert not state.pending()
     finally:
         wh.close()
@@ -137,12 +134,12 @@ def test_removed_source_file_keeps_historical_events_and_refs(tmp_path):
     (remote / "100").write_bytes(segb(event("a"))[0])
     collector.collect_once(parser_version=IPhoneScreenTimeSource.parser_version)
     wh = ScreenTimeWarehouse()
-    load_pending(state, wh)
+    load_pending(state, wh, source=IPhoneScreenTimeSource())
     with state._connect() as db:
         refs = db.execute("SELECT * FROM event_reference").fetchall()
     (remote / "100").unlink()
     collector.collect_once(parser_version=IPhoneScreenTimeSource.parser_version)
-    load_pending(state, wh)
+    load_pending(state, wh, source=IPhoneScreenTimeSource())
     assert wh.query_rows("SELECT bundle_id, is_valid FROM base.iphone_screen_time_event") == [
         ("a", True)
     ]
