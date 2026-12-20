@@ -11,8 +11,8 @@ import uvicorn
 
 from personal_data_platform.config import secret_config
 from personal_data_platform.loader.job import run_loader_objects
+from personal_data_platform.raw.contracts import RawRepository
 from personal_data_platform.raw.models import RawObject
-from personal_data_platform.sources.contracts import RawRepository
 from personal_data_platform.storage.factory import open_warehouse
 from personal_data_platform.storage.gcs import GCSRawRepository
 from personal_data_platform.storage.warehouse import Warehouse

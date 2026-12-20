@@ -1,0 +1,83 @@
+"""What storage and the loader need to list, verify and read a source's stored Raw."""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+from datetime import datetime
+from typing import Protocol
+
+from .models import RawObject
+
+
+class RawRepository(Protocol):
+    def list_raw(self, prefix: str) -> Iterable[RawObject]: ...
+
+    def get_raw(self, key: str, *, generation: int) -> bytes: ...
+
+
+class RawCodec(Protocol):
+    source_id: str
+    stream: str
+    schema_versions: tuple[int, ...]
+    raw_prefixes: tuple[str, ...]
+    raw_suffixes: tuple[str, ...]
+
+    def validate_raw_key(self, key: str) -> None: ...
+
+    def parse_raw_key(
+        self, key: str, *, storage_created_at: datetime, storage_generation: int
+    ) -> RawObject: ...
+
+
+def selected_prefixes(source: RawCodec, prefix: str | None = None) -> tuple[str, ...]:
+    """Resolve a complete source inventory or an explicitly narrowed prefix."""
+    prefixes = source.raw_prefixes
+    if not prefixes or any(not value.endswith("/") for value in prefixes):
+        raise ValueError("source Raw prefixes must be non-empty directories")
+    if any(
+        left.startswith(right)
+        for index, left in enumerate(prefixes)
+        for other, right in enumerate(prefixes)
+        if index != other
+    ):
+        raise ValueError("source Raw prefixes must not overlap")
+    if prefix is None:
+        return prefixes
+    if not prefix.endswith("/") or not any(prefix.startswith(value) for value in prefixes):
+        raise ValueError("Raw prefix must be a directory inside the selected source namespace")
+    return (prefix,)
+
+
+def validate_observations(source: RawCodec, observations: Iterable[RawObject]) -> list[RawObject]:
+    """Reject mixed scopes and metadata that disagrees with its immutable key."""
+    materialized = list(observations)
+    if len({value.key for value in materialized}) != len(materialized):
+        raise RuntimeError("raw object listing returned duplicate keys")
+    for raw in materialized:
+        if (
+            raw.source_id != source.source_id
+            or raw.stream != source.stream
+            or raw.schema_version not in source.schema_versions
+        ):
+            raise ValueError(f"Raw object does not belong to the selected source/stream: {raw.key}")
+        source.validate_raw_key(raw.key)
+        parsed = source.parse_raw_key(
+            raw.key,
+            storage_created_at=raw.storage_created_at,
+            storage_generation=raw.storage_generation,
+        )
+        if parsed != raw:
+            raise ValueError(f"Raw object metadata does not match its key: {raw.key}")
+    return sorted(materialized, key=lambda value: (value.observed_at, value.key))
+
+
+def list_source_raw(
+    repository: RawRepository, source: RawCodec, prefix: str | None = None
+) -> list[RawObject]:
+    observations: list[RawObject] = []
+    for selected in selected_prefixes(source, prefix):
+        values = list(repository.list_raw(selected))
+        if any(not value.key.startswith(selected) for value in values):
+            raise ValueError("Raw listing returned an object outside the requested prefix")
+        observations.extend(values)
+    return validate_observations(source, observations)

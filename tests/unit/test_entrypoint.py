@@ -85,7 +85,7 @@ def test_devices_still_lists_iphone_when_local_mac_row_is_missing(
 
 def test_loader_command_lazily_calls_job(monkeypatch) -> None:
     calls = []
-    fake_module = types.ModuleType("personal_data_platform.loader.job")
+    fake_module = types.ModuleType("personal_data_platform.sources.owntracks.loader")
 
     def run_loader_from_env(*, prefix=None, reprocess=False) -> int:
         assert (prefix, reprocess) == (None, False)
@@ -93,7 +93,7 @@ def test_loader_command_lazily_calls_job(monkeypatch) -> None:
         return 0
 
     fake_module.run_loader_from_env = run_loader_from_env
-    monkeypatch.setitem(sys.modules, "personal_data_platform.loader.job", fake_module)
+    monkeypatch.setitem(sys.modules, "personal_data_platform.sources.owntracks.loader", fake_module)
 
     assert main(["loader"]) == 0
     assert calls == ["loader"]
@@ -213,9 +213,9 @@ def test_unknown_source_is_rejected_before_cloud_access(monkeypatch, capsys):
 
 def test_loader_explicit_reprocess_keeps_selected_raw_prefix(monkeypatch):
     calls = []
-    fake_module = types.ModuleType("personal_data_platform.loader.job")
+    fake_module = types.ModuleType("personal_data_platform.sources.owntracks.loader")
     fake_module.run_loader_from_env = lambda **kwargs: calls.append(kwargs) or 0
-    monkeypatch.setitem(sys.modules, "personal_data_platform.loader.job", fake_module)
+    monkeypatch.setitem(sys.modules, "personal_data_platform.sources.owntracks.loader", fake_module)
     prefix = "raw/owntracks/v1/" + "a" * 64 + "/location/2026/10/"
     assert main(["loader", "--prefix", prefix, "--reprocess"]) == 0
     assert calls == [{"prefix": prefix, "reprocess": True}]

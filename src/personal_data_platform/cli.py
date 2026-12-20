@@ -90,7 +90,7 @@ def _dispatch(args: argparse.Namespace) -> int:
     if "run" in args:
         return _run_job(args.run, args)
     if args.command == "loader":
-        from personal_data_platform.loader.job import run_loader_from_env
+        from personal_data_platform.sources.owntracks.loader import run_loader_from_env
 
         return _run_job(run_loader_from_env, prefix=args.prefix, reprocess=args.reprocess)
 
