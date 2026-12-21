@@ -1,10 +1,10 @@
 # iPhone Screen Timeのデータモデル
 
-## Local pendingと参照
+## SQLiteのRawと参照
 
 専用SQLite `collector.db`の永続表は`file_state`と`event_reference`の2つ。
-送信待ちのgzip envelopeは、隣接する`collector.payloads` directoryの外部ファイルへ保存する。
-SQLiteにRaw BLOBや送信済み全履歴は持たない。snapshot keyの形式は次のとおり。
+各snapshotの元のSEGBと種別を含むenvelopeをgzip圧縮し、`file_state.compressed_payload`（BLOB）に保存する。
+snapshot keyの形式は次のとおり。
 
 ```text
 raw/iphone_screen_time/v2/<device_key>/app-in-focus/<segment_key>/<observed_at>/<sha256>.segb.gz
@@ -15,11 +15,14 @@ hashはgzip前envelopeのSHA-256。SQLiteの`observed_at`は取得UTC時刻のIS
 
 ## Observation semantics
 
-`file_state`はsnapshot key、segment、端末、hash、取得時刻、parser版、pending/sent、payload pathを保持する。
-`event_reference`はsegmentと採用済みイベントIDの対応。最新sent metadataと全pendingを保持する。
+`file_state`はRawとともにsnapshot key、segment、端末、hash、取得時刻、parser版、状態（pending/sent）を保持する。
+segmentごとに全pendingと最新のsentを残す。元ファイルが消えてもsentに保存期限はない。
+移行前のsentでRawが残っていない場合だけ`compressed_payload`はNULLとなる。
+`event_reference`はsegmentと採用済みイベントIDの対応を保持する。
 同じ内容・parserの連続sentだけを省略し、A→B→Aはそれぞれ取り込む。
 
-処理順序はpayloadの永続化→pending記録→全件DB COMMIT確認→SQLiteの参照更新とsent化→ファイル削除。
+取得時にRawとpendingを同じSQLiteトランザクションで保存する。MotherDuckのCOMMIT確認後、
+SQLiteの1トランザクションで参照を更新し、同じsegmentの前回のsentを今回のpendingで置き換える。
 COMMIT不明やACK失敗では同じbytesとIDを再送し、後続snapshotは追い越さない。
 解析に成功した後、最初のDB試行前にparserを固定する。未知parserで失敗したbytesは対応版で再解析できる。
 DB試行済みのpendingを互換性のないparserで暗黙再解釈しない。
@@ -27,7 +30,6 @@ DB試行済みのpendingを互換性のないparserで暗黙再解釈しない�
 新規SQLiteのuser_version=0では、ローカルロックを保持してこのsourceのbaseが空と確認してからuser_version=1にして取得を始める。
 既存baseへ接続する場合は、整合する参照と初期化済み状態（user_version=1）を備えたSQLiteが必要。
 検証済みのuser_version=1では、DB障害中もローカル取得を続けてpendingを残す。
-ファイル永続化後・pending登録前のクラッシュで生じた未参照ファイルは、自動削除せず手動で確認する。
 
 ## `base.iphone_screen_time_event`
 
@@ -50,5 +52,5 @@ source専用のMotherDuck opsやheartbeatはない。
 iPhoneとMacは独立。未解決イベントだけの日は秒数NULL、記録も区間もない日は行を作らない。当日は途中経過。
 小数秒を保持し、午前0時で終わる区間から翌日の0秒片は作らない。訂正はビューへ即時反映する。
 
-全履歴の正本はbase。pendingだけを使った全履歴rebuildは行わず、DB移行ではbaseと対応するSQLite参照を引き継ぐ。
+全履歴の正本はbase。SQLiteには更新前の全ての版は残らないため、DB移行ではbaseと対応するSQLiteを引き継ぐ。
 全カラムは[基礎スキーマ](../../platform/data-model.md)を参照する。

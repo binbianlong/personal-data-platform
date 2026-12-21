@@ -126,6 +126,21 @@ gcloud logging read 'resource.type="cloud_run_job"' --project=<project-id> \
   --location=us-west1 --bucket=pdp-west --view=_AllLogs --limit=50
 ```
 
+## Screen TimeのSQLite移行
+
+iPhoneとMacの各Collectorについて、外部ファイル方式からの移行時は旧Collectorを停止し、`collector.db`と隣の`collector.payloads`を一緒にバックアップしてから新しいCollectorを起動する。
+初回起動時に、SQLiteが参照する外部ファイルを展開し、SHA-256を検証して圧縮データを取り込む。外部ファイルは削除しない。
+pendingが欠損・破損していれば移行を取り消す。元の場所に正しいファイルを復元して再起動する。
+
+すでにRawが削除されたsentは、次の収集で同じsegmentの同じ内容を読めたときに補完する。
+内容とparser版が同じなら再送しない。次のSQLで保存状況と圧縮後の容量を確認できる。
+
+```sql
+SELECT status, count(*) AS snapshots, count(compressed_payload) AS saved,
+       coalesce(sum(length(compressed_payload)), 0) AS compressed_bytes
+FROM file_state GROUP BY status;
+```
+
 ## Rebuild
 
 OwnTracksは保存済みGCS Rawを専用read-only ADCで読み、空のscratch DBへ再生できる。
@@ -139,8 +154,8 @@ pdp rebuild --target-db <scratch-db> --allow-partial-history
 parserの修正は`pdp loader --prefix raw/owntracks/v1/... --reprocess`で明示する。
 
 FitbitのRawはこの基盤の外の別の場所で保持し、rebuildの入力にはしない。scratch DBへ`pdp fitbit sync --from ... --to ...`でAPI取得し直し、dbtとbaseの値を検証する。
-Screen Timeのpendingファイルは送信後に削除するため、全履歴を再構築する入力ではない。
-Screen Timeの全履歴移行では、canonical baseと各SQLiteの参照情報を引き継ぐ。Rawだけを再生するrebuildは実行しない。
+Screen TimeのSQLiteには全送信待ちとファイルごとの最新送信済み版が残る。更新前の版や移行前に削除されたRawは揃わないため、
+全履歴の移行ではbaseと対応する各CollectorのSQLiteを引き継ぐ。Rawだけを再生するrebuildは実行しない。
 保持したRaw・APIで再取得できる範囲・既存baseで、復元可能なデータは異なる。
 
 ## 処理別ネットワーク計測

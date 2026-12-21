@@ -8,6 +8,8 @@
 
 DBはmode `0600`、専用directoryは`0700`。Rawと取込状態の保持範囲は[データモデル](data-model.md#observation-semantics)を参照する。
 
+外部ファイル方式からの移行手順と保存件数・容量の確認方法は[Screen TimeのSQLite移行](../../platform/operations.md#screen-timeのsqlite移行)を参照する。
+
 ## 初回scanとwatch
 
 ```bash
@@ -16,20 +18,19 @@ pdp iphone-screen-time collect --watch
 ```
 
 新規SQLiteでの初回は、同じSQLiteのローカルロックを取ってこのsourceのbaseが空と確認してから取得する。
-初期化済みのSQLiteでは、各snapshotを外部pendingファイルへ保存してから送信する。
+各snapshotをgzip圧縮し、SQLiteへ保存してから送信する。
 JSONの`event="screen_time_collection"`、`result`、`stage`、`loaded`と、SQLiteのpendingを確認する。
 初期化済みならDB接続障害中も取得を続け、`--watch`で順に再送する。
 収集からDB確定・送信済み記録まで、同じsourceのSQLiteに対応するローカルロックを保持する。
 
 ## Crash recoveryと監視
 
-再起動後はpendingの同じkey・bytesで再試行する。COMMIT確認後にだけSQLiteをACKし、payloadを削除する。
+再起動後はpendingの同じkey・bytesで再試行する。COMMIT確認後にだけSQLiteの送信済み版を更新する。
 成功不明のpendingを互換性のないparserで再解釈しない。解析に失敗しDB未試行のbytesは、対応parserで再試行できる。
 端末の設定解除や元ファイル消失で過去のbaseイベントは削除しない。設定変更はLaunchAgentの再生成・再起動で反映する。
 
 このsourceの稼働確認はMacのCollectorログを使う。MotherDuckのsource heartbeatは持たず、日次JobもMacの鮮度を判定しない。
 完全な空スキャンは成功し、新しいアプリ利用がないことだけでは障害とみなさない。
-ファイル永続化後・pending登録前の停止で残った未参照spoolは、送信済みと証明できないため自動削除しない。
 
 ## 設定と診断
 
@@ -98,6 +99,6 @@ launchctl bootout "gui/$(id -u)" "$collector_plist"
 通常の取り込みと再送はCollectorが行う。汎用object loaderはOwnTracks用であり、このsourceのpending状態を代替しない。
 `pdp dbt --source iphone_screen_time`はこのsourceの区間・日次ビューを作成・検証する。
 
-送信済みのRawは残さず、全履歴の正本はMotherDuckのbase。pendingだけによる全履歴rebuildは拒否する。
-DB移行ではbaseのイベント・有効状態とSQLiteの参照を引き継ぎ、両Collectorを停止して検証する。
+最新送信済み版だけでは過去の全イベントを復元できない。全履歴の正本はMotherDuckのbase。
+DB移行では両Collectorを停止し、baseのイベント・有効状態と対応するSQLiteを引き継いで検証する。
 SQLiteを失った場合は空のstateで再開せず、baseと整合する参照と初期化済み状態を復元・検証する。

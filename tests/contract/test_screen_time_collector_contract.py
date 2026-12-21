@@ -129,9 +129,10 @@ def test_competing_local_collector_preserves_pending(tmp_path):
         wh.close()
 
 
-def test_removed_source_file_keeps_historical_events_and_refs(tmp_path):
+def test_removed_source_file_keeps_raw_historical_events_and_refs(tmp_path):
     collector, state, remote = _collector(tmp_path)
-    (remote / "100").write_bytes(segb(event("a"))[0])
+    body = segb(event("a"))[0]
+    (remote / "100").write_bytes(body)
     collector.collect_once(parser_version=IPhoneScreenTimeSource.parser_version)
     wh = ScreenTimeWarehouse()
     load_pending(state, wh, source=IPhoneScreenTimeSource())
@@ -145,6 +146,8 @@ def test_removed_source_file_keeps_historical_events_and_refs(tmp_path):
     ]
     with state._connect() as db:
         assert db.execute("SELECT * FROM event_reference").fetchall() == refs
+        compressed = db.execute("SELECT compressed_payload FROM file_state").fetchone()[0]
+        assert decode_segment_envelope(gzip.decompress(compressed)) == (body, "events")
     assert state.pending() == []
     wh.close()
 

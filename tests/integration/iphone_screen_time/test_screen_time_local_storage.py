@@ -1,4 +1,4 @@
-"""External payload and confirmed transaction acknowledgement boundaries."""
+"""SQLite payloads and confirmed transaction acknowledgements."""
 
 import pytest
 
@@ -48,7 +48,10 @@ def test_crash_retry_keeps_bytes_and_oldest_pending_prevents_overtake(tmp_path, 
     assert warehouse.query_rows(
         "SELECT bundle_id, is_valid FROM base.iphone_screen_time_event ORDER BY bundle_id"
     ) == [("first", True), ("second", True)]
-    assert list(state.payload_directory.glob("*.gz")) == []
+    with state._connect() as db:
+        assert db.execute("SELECT status, compressed_payload FROM file_state").fetchall() == [
+            ("sent", second.compressed_payload)
+        ]
     warehouse.close()
 
 

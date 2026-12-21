@@ -14,16 +14,17 @@ def test_lifetime_history_survives_thirty_replacements_with_bounded_local_state(
     warehouse = ScreenTimeWarehouse()
     source = IPhoneScreenTimeSource()
     for i in range(30):
-        prepare(state, f"app.{i}")
+        last = prepare(state, f"app.{i}")
         runtime.load_pending(state, warehouse, source=source)
     assert (
         warehouse.query_value("SELECT count(*) FROM base.iphone_screen_time_event WHERE is_valid")
         == 30
     )
     with state._connect() as db:
-        assert db.execute("SELECT count(*) FROM file_state").fetchone() == (1,)
+        assert db.execute("SELECT compressed_payload FROM file_state").fetchall() == [
+            (last.compressed_payload,)
+        ]
         assert db.execute("SELECT count(*) FROM event_reference").fetchone() == (1,)
-    assert list(state.payload_directory.iterdir()) == []
     warehouse.close()
 
 
