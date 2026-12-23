@@ -18,6 +18,11 @@ def configure(parser: argparse.ArgumentParser) -> None:
     sync.add_argument("--from", dest="start", required=True)
     sync.add_argument("--to", dest="end", required=True)
     sync.add_argument("--data-type", action="append", choices=DATA_TYPES)
+    sync.add_argument(
+        "--fill-missing-only",
+        action="store_true",
+        help="only add missing zero steps/distance intervals or classify matching sleep records",
+    )
     commands.add_parser("serve", help="start the webhook notification receiver")
     commands.add_parser("serve-worker", help="drain queued Pub/Sub notifications")
 
@@ -45,5 +50,6 @@ def run(args: argparse.Namespace) -> int:
             start=_physical(args.start),
             end=_physical(args.end),
             data_types=tuple(args.data_type or DATA_TYPES),
+            fill_missing_only=args.fill_missing_only,
         )
     raise ValueError("unsupported Fitbit command")

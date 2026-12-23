@@ -118,6 +118,30 @@ def test_missing_sleep_summary_and_main_classification_stay_unknown():
     assert session.is_main_sleep is None
 
 
+@pytest.mark.parametrize(
+    "metadata, expected",
+    [
+        ({"nap": True}, False),
+        ({"mainSleep": True, "nap": True}, True),
+        ({"main": False}, False),
+        ({"nap": False}, None),
+        ({}, None),
+    ],
+)
+def test_nap_can_identify_non_main_sleep_but_cannot_override_main(metadata, expected):
+    point = sleep_point()
+    point["sleep"]["metadata"] = metadata
+    assert normalize("sleep", point, "owner")[0].is_main_sleep is expected
+
+
+@pytest.mark.parametrize("invalid", [1, "false", []])
+def test_malformed_nap_flag_is_not_interpreted_as_sleep_classification(invalid):
+    point = sleep_point()
+    point["sleep"]["metadata"]["nap"] = invalid
+    with pytest.raises(ValueError, match="classification"):
+        normalize("sleep", point, "owner")
+
+
 def test_sleep_civil_end_with_changed_offset_controls_replacement_day():
     point = sleep_point()
     point["sleep"]["interval"].update(

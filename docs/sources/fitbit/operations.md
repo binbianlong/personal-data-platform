@@ -70,6 +70,26 @@ pdp fitbit sync --from YYYY-MM-DD --to YYYY-MM-DD
 途中終了時に出る最初の未完了日・種別から再実行する。
 手動同期・日次とも実行結果はJSONログで確認する。DBにjob履歴や最終成功日checkpointは保存しない。
 物理時刻の範囲を日全体へ拡大せず、睡眠・日次指標はproviderのcivil dateを使う。
+
+### 過去の0歩・0mと睡眠分類の補修
+
+既存の記録を残したまま補う場合は、対象の型を明示して`--fill-missing-only`を指定する。
+対象は歩数・距離・睡眠。型と日付の組み合わせが500件を超える場合は分割する。
+
+```bash
+pdp fitbit sync --from YYYY-MM-DD --to YYYY-MM-DD --data-type steps --data-type distance --fill-missing-only
+pdp fitbit sync --from YYYY-MM-DD --to YYYY-MM-DD --data-type sleep --fill-missing-only
+```
+
+- 歩数・距離では、APIが返した0のうち、対象範囲に収まり、保存済み区間と重ならず、同一IDもない区間だけ追加する。
+  追加時のログは`zeros_inserted`。`base.steps_interval`と`base.distance_interval`で日別合計が変わらず、0の区間だけ増えたことを確認する。
+- 睡眠では、ID・提供元日付・開始終了時刻・実睡眠分数がすべて一致し、APIで分類を確認できた記録の`is_main_sleep`がNULLのときだけ補う。
+  既存の分類・睡眠詳細は変更しない。更新時のログは`sleep_classified`。`marts.daily_sleep`で主睡眠の日数、昼寝が正の値・0・NULLの日数を照合する。
+- どちらも変更がない場合は`unchanged`。範囲の置換は行わないので`accepted_ranges`は空になる。
+
+通常の同期では提供元の訂正で歩数や距離の合計も変わり得る。睡眠は期間内の睡眠と詳細の両方を置換する。
+古いエクスポートと現在のAPIでは件数、時刻、IDが異なる場合がある。置換が必要なら、
+先に別DBで同じ日単位の取得を行い、元の記録を退避し、差分を確認する。
 通知の再試行条件は[取得仕様](acquisition.md#webhookとpubsub)を参照する。
 
 ## 停止と復旧

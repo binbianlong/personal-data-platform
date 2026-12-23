@@ -225,6 +225,7 @@ class AcquisitionRunner:
         attempt_id: str | None = None,
         acquisition_mode: AcquisitionMode | None = None,
         reserve_seconds: float = 120,
+        fill_missing_only: bool = False,
     ) -> AcquisitionSummary:
         if self.paused:
             for window in windows:
@@ -267,6 +268,7 @@ class AcquisitionRunner:
                 attempt_id=attempt_id,
                 acquisition_mode=acquisition_mode,
                 reserve_seconds=reserve_seconds,
+                fill_missing_only=fill_missing_only,
             )[0]
         finally:
             timer.cancel()
@@ -280,6 +282,8 @@ class AcquisitionRunner:
         acquisition: Snapshot | HeartRateMinuteSnapshot,
         owner: str,
         deadline: float,
+        *,
+        fill_missing_only: bool,
     ) -> WriteResult:
         try:
             return commit_fitbit_snapshot(
@@ -288,6 +292,7 @@ class AcquisitionRunner:
                 owner_id=owner,
                 deadline=deadline,
                 monotonic=self.monotonic,
+                fill_missing_only=fill_missing_only,
             )
         except FitbitLeaseLost:
             raise AcquisitionDeferred("Fitbit lease ownership lost") from None
@@ -305,6 +310,7 @@ class AcquisitionRunner:
         attempt_id: str | None = None,
         acquisition_mode: AcquisitionMode | None = None,
         reserve_seconds: float = 120,
+        fill_missing_only: bool = False,
     ) -> tuple[AcquisitionSummary, set[Window]]:
         remaining = self._remaining(deadline)
         failed = 0
@@ -351,7 +357,9 @@ class AcquisitionRunner:
                 ):
                     raise AcquisitionDeferred("notified acquisition range is incomplete")
                 self._remaining(acquisition_deadline)
-                result = self._commit_acquisition(warehouse, acquisition, owner, deadline)
+                result = self._commit_acquisition(
+                    warehouse, acquisition, owner, deadline, fill_missing_only=fill_missing_only
+                )
                 completed.add(window)
                 _log_acquisition(
                     window,
