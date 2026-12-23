@@ -50,6 +50,9 @@ def test_requests_use_native_cursor_source_and_all_pages(kind):
         ("daily-respiratory-rate", "breathsPerMinute", True),
         ("daily-oxygen-saturation", "averagePercentage", 101),
         ("daily-sleep-temperature-derivations", "nightlyTemperatureCelsius", float("nan")),
+        ("daily-sleep-temperature-derivations", "baselineTemperatureCelsius", float("inf")),
+        ("daily-sleep-temperature-derivations", "relativeNightlyStddev30dCelsius", "bad"),
+        ("daily-heart-rate-variability", "entropy", "NaN"),
         ("daily-vo2-max", "estimated", "false"),
         ("daily-vo2-max", "vo2Max", -1),
         ("heart-rate-variability", "standardDeviationMilliseconds", -1),
@@ -62,6 +65,20 @@ def test_malformed_metrics_never_produce_a_replacement_snapshot(kind, field, val
     bad[CASES[kind][0]][field] = value
     with pytest.raises(InvalidResponseError):
         snapshot(kind, points=[bad])
+
+
+@pytest.mark.parametrize("nan", ["NaN", float("nan")])
+def test_nan_for_unavailable_temperature_statistics_preserves_nightly_reading(nan):
+    kind = "daily-sleep-temperature-derivations"
+    row = point(kind)
+    readings = row["dailySleepTemperatureDerivations"]
+    readings.update(baselineTemperatureCelsius=nan, relativeNightlyStddev30dCelsius=nan)
+    details = snapshot(kind, points=[row]).records[0].details
+    assert details.nightly_temperature_celsius == 33.75
+    assert details.baseline_temperature_celsius is None
+    assert details.relative_nightly_stddev_30d_celsius is None
+    readings.update(relativeNightlyStddev30dCelsius=0)
+    assert snapshot(kind, points=[row]).records[0].details.relative_nightly_stddev_30d_celsius == 0
 
 
 def test_duplicate_provider_dates_with_distinct_ids_are_rejected():

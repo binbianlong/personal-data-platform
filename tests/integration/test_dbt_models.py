@@ -23,6 +23,8 @@ def test_views_are_built_from_physical_base(tmp_path, monkeypatch):
             "daily_mac_screen_time_total",
             "daily_sleep",
             "daily_sleep_detail",
+            "daily_health",
+            "sleep_respiratory_summary",
         ]
     )
     expected = {
@@ -32,9 +34,19 @@ def test_views_are_built_from_physical_base(tmp_path, monkeypatch):
         "daily_active_zone": "activity_date active_zone_minutes fat_burn_azm_minutes cardio_azm_minutes peak_azm_minutes unspecified_azm_minutes interval_part_count has_prorated_intervals",
         "daily_iphone_screen_time_total": "activity_date observed_seconds inferred_seconds total_seconds unresolved_event_count",
         "daily_mac_screen_time_total": "activity_date observed_seconds inferred_seconds total_seconds unresolved_event_count",
-        "daily_sleep": "sleep_date sleep_session_id start_at end_at sleep_minutes awake_minutes nap_minutes",
+        "daily_sleep": "sleep_date sleep_session_id start_at end_at sleep_minutes awake_minutes nap_minutes sleep_latency_minutes",
         "daily_sleep_detail": "sleep_date kind category total_minutes",
     }
+    for view, source in [
+        ("daily_health", "health_daily"),
+        ("sleep_respiratory_summary", "sleep_respiratory_summary"),
+    ]:
+        expected[view] = " ".join(
+            field[0]
+            for field in warehouse.connection.execute(
+                f"select * from base.{source} limit 0"
+            ).description
+        )
     for table, columns in expected.items():
         actual = warehouse.connection.execute(
             "select column_name from information_schema.columns where table_schema='marts' and table_name=? order by ordinal_position",
@@ -70,7 +82,9 @@ def test_daily_sleep_replaces_daily_life_and_aggregates_by_jst_wake_date(
             ('nap-zero', '2026-01-05 03:00:00+00', '2026-01-05 03:10:00+00', NULL, 0, NULL, false),
             ('nap-known', '2026-01-06 03:00:00+00', '2026-01-06 03:30:00+00', NULL, 25, NULL, false),
             ('nap-missing', '2026-01-06 07:00:00+00', '2026-01-06 07:30:00+00', NULL, NULL, NULL, false),
-            ('unknown', '2026-01-07 03:00:00+00', '2026-01-07 04:00:00+00', NULL, 50, NULL, NULL)
+            ('unknown', '2026-01-07 03:00:00+00', '2026-01-07 04:00:00+00', NULL, 50, NULL, NULL),
+            ('classified', '2026-01-07 15:00:00+00', '2026-01-07 22:00:00+00', NULL, 400, 20, true),
+            ('uncertain', '2026-01-08 03:00:00+00', '2026-01-08 04:00:00+00', NULL, 45, NULL, NULL)
     """)
     warehouse.close()
     monkeypatch.setenv("DBT_DUCKDB_PATH", str(path))
@@ -94,6 +108,8 @@ def test_daily_sleep_replaces_daily_life_and_aggregates_by_jst_wake_date(
         ("2026-01-04", None, None, None, None, None, 70),
         ("2026-01-05", None, None, None, None, None, 0),
         ("2026-01-06", None, None, None, None, None, None),
+        ("2026-01-07", None, None, None, None, None, None),
+        ("2026-01-08", "classified", "2026-01-08 00:00:00", "2026-01-08 07:00:00", 400, 20, None),
     ]
 
 
@@ -164,8 +180,9 @@ def test_interval_marts_and_portable_catalog(tmp_path, monkeypatch):
         "select steps,interval_part_count,has_prorated_intervals from marts.daily_steps order by activity_date"
     ).fetchall() == [(50, 1, True), (50, 1, True)]
     assert warehouse.connection.execute(
-        "select active_zone_minutes,cardio_azm_minutes,fat_burn_azm_minutes from marts.daily_active_zone order by activity_date"
-    ).fetchall() == [(10, 10, None), (13, 10, None)]
+        "select active_zone_minutes,cardio_azm_minutes,fat_burn_azm_minutes,unspecified_azm_minutes "
+        "from marts.daily_active_zone order by activity_date"
+    ).fetchall() == [(10, 10, 0, 0), (13, 10, 0, 3)]
     assert warehouse.connection.execute(
         "select sleep_date::varchar,kind,category,total_minutes from marts.daily_sleep_detail"
     ).fetchall() == [("2026-01-02", "sleep-stage", None, 60)]
@@ -189,7 +206,15 @@ def test_source_selectors_work_without_unrelated_tables(tmp_path, monkeypatch):
         keep = {
             "iphone_screen_time": ["iphone_screen_time_event"],
             "mac_screen_time": ["mac_screen_time_event"],
-            "fitbit": ["steps_interval", "active_zone_interval", "sleep_session", "sleep_detail"],
+            "fitbit": [
+                "steps_interval",
+                "active_zone_interval",
+                "heart_rate_zone_interval",
+                "sleep_session",
+                "sleep_detail",
+                "health_daily",
+                "sleep_respiratory_summary",
+            ],
             "owntracks": ["location_point"],
         }[selector]
         tables = warehouse.connection.execute(

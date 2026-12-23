@@ -35,8 +35,16 @@ def test_sync_preserves_narrow_physical_bounds(monkeypatch):
             "start": datetime.fromisoformat("2020-01-01T00:01:00+00:00"),
             "end": datetime.fromisoformat("2020-01-01T00:03:00+00:00"),
             "data_types": ("steps",),
+            "fill_missing_only": False,
         }
     ]
+
+
+@pytest.mark.parametrize("extra", [[], ["--data-type", "sleep", "--data-type", "heart-rate"]])
+def test_fill_missing_only_requires_specific_supported_metrics(extra, capsys):
+    args = ["fitbit", "sync", "--from", "2026-01-01", "--to", "2026-01-02", "--fill-missing-only"]
+    assert main([*args, *extra]) == 1
+    assert "--fill-missing-only requires" in capsys.readouterr().err
 
 
 def test_worker_command_starts_pull_service(monkeypatch):
