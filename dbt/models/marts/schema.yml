@@ -76,20 +76,20 @@ models:
   - name: has_prorated_intervals
     description: 日をまたぐ区間を1件以上按分した場合はTRUE。
 - name: daily_active_zone
-  description: JST日別のアクティブゾーン分数（AZM）。AZMか心拍ゾーンの区間がある日を含む。AZM区間がない日は終日LIGHTなら0、それ以外は内訳を含めてNULL。
+  description: JST日別のアクティブゾーン分数（AZM）。AZMか心拍ゾーンの区間がある日を含む。心拍ゾーンが記録されていてAZM区間がない日は内訳を含めて0。
   columns:
   - name: activity_date
     description: JSTの集計日。
   - name: active_zone_minutes
-    description: 日またぎ区間の按分を含む合計AZM。提供元で重み付け済み。区間数0で値が0なら心拍ゾーンからの推定。
+    description: 日またぎ区間の按分を含む合計AZM。提供元で重み付け済み。心拍ゾーンがありAZM区間がない日は0。
   - name: fat_burn_azm_minutes
-    description: 脂肪燃焼ゾーン（fat_burn）のAZM。合計が判明し該当区間がない日は0。
+    description: 脂肪燃焼ゾーン（fat_burn）のAZM。該当区間がない日は0。
   - name: cardio_azm_minutes
-    description: 有酸素運動ゾーン（cardio）のAZM。合計が判明し該当区間がない日は0。
+    description: 有酸素運動ゾーン（cardio）のAZM。該当区間がない日は0。
   - name: peak_azm_minutes
-    description: ピークゾーン（peak）のAZM。合計が判明し該当区間がない日は0。
+    description: ピークゾーン（peak）のAZM。該当区間がない日は0。
   - name: unspecified_azm_minutes
-    description: 分類未指定・不明のAZM。脂肪燃焼・有酸素運動・ピークのいずれにも分類できない区間を含む。合計が判明し該当区間がない日は0。
+    description: 分類未指定・不明のAZM。脂肪燃焼・有酸素運動・ピークのいずれにも分類できない区間を含む。該当区間がない日は0。
   - name: interval_part_count
     description: JST日境界で分割した後の集計対象区間数。
   - name: has_prorated_intervals
@@ -106,7 +106,7 @@ models:
   - name: total_minutes
     description: 同じ日・種別・分類内で重複を除いた区間の合計時間（分）。
 - name: daily_sleep
-  description: 睡眠の終了JST日ごとの主睡眠と昼寝。分類不明の記録だけの日も含む。
+  description: 睡眠の終了JST日ごとの主睡眠と主睡眠以外の睡眠（昼寝・副睡眠）。
   columns:
   - name: sleep_date
     description: 睡眠セッションが終了したJST日。
@@ -121,7 +121,7 @@ models:
   - name: awake_minutes
     description: 主睡眠の睡眠期間内の覚醒時間（分）。未提供はNULL。
   - name: nap_minutes
-    description: 主睡眠以外の実睡眠時間の合計（分）。主睡眠だけなら0。分類不明の睡眠や分数不明の昼寝があればNULL。
+    description: 主睡眠以外の実睡眠時間の合計（分）。該当する睡眠がない日は0。
   - name: sleep_latency_minutes
     description: 主睡眠の入眠までの分数。未提供と自動記録の既定値の可能性がある0はNULL。元の値はbase.sleep_sessionに保持。
 - name: daily_health

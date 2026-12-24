@@ -28,47 +28,26 @@ with parts as (
         bool_or(prorated) as has_prorated_intervals
     from parts
     group by activity_date
-), zones as (
-    select
-        start_at at time zone 'Asia/Tokyo' as started,
-        end_at at time zone 'Asia/Tokyo' as ended,
-        zone
-    from {{ source('base', 'heart_rate_zone_interval').include(database=false) }}
-), coverage as (
-    -- Duplicates and overlapping observations must not compensate for a gap.
-    select
-        g.day, z.*,
-        max(ended) over (
-            partition by g.day order by started, ended
-            rows between unbounded preceding and 1 preceding
-        ) as previous_end
-    from zones z
+), observed_days as (
+    select distinct g.day::date as activity_date
+    from {{ source('base', 'heart_rate_zone_interval').include(database=false) }} z
     cross join lateral generate_series(
-        date_trunc('day', started),
-        date_trunc('day', ended - interval '1 microsecond'),
+        date_trunc('day', z.start_at at time zone 'Asia/Tokyo'),
+        date_trunc('day', (z.end_at - interval '1 microsecond') at time zone 'Asia/Tokyo'),
         interval '1 day'
     ) g(day)
     where not exists (select 1 from totals t where t.activity_date = g.day::date)
-), missing_azm as (
-    select
-        day::date as activity_date,
-        case when bool_and(upper(zone) = 'LIGHT')
-            and bool_and(started <= coalesce(previous_end, day))
-            and max(ended) >= day + interval '1 day'
-        then 0::double end as inferred_minutes
-    from coverage
-    group by day
 )
 
 select * from totals
 union all
 select
     activity_date,
-    inferred_minutes as active_zone_minutes,
-    inferred_minutes as fat_burn_azm_minutes,
-    inferred_minutes as cardio_azm_minutes,
-    inferred_minutes as peak_azm_minutes,
-    inferred_minutes as unspecified_azm_minutes,
+    0::double as active_zone_minutes,
+    0::double as fat_burn_azm_minutes,
+    0::double as cardio_azm_minutes,
+    0::double as peak_azm_minutes,
+    0::double as unspecified_azm_minutes,
     0::bigint as interval_part_count,
     false as has_prorated_intervals
-from missing_azm
+from observed_days

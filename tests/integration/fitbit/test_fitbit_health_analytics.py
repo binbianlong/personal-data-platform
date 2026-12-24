@@ -95,7 +95,7 @@ def test_daily_and_session_views_keep_native_values_and_day_boundaries(
         ) == [
             (date(2026, 9, 1), 2.0, 2.0),
             (date(2026, 9, 2), 2.0, 2.0),
-            (date(2026, 9, 3), None, None),
+            (date(2026, 9, 3), 0.0, 0.0),
         ]
         assert warehouse.query_rows(
             "SELECT hrv_rmssd_ms, deep_sleep_hrv_rmssd_ms, respiratory_rate_breaths_per_minute, "
