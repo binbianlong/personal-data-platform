@@ -25,12 +25,10 @@ with sleep_sessions as (
 ), daily as (
     select
         sleep_date,
-        case
-            when bool_or(is_main_sleep is null) then null
-            when bool_and(is_main_sleep) then 0
-            when bool_or(not is_main_sleep and sleep_minutes is null) then null
-            else sum(sleep_minutes) filter (where not is_main_sleep)
-        end as nap_minutes
+        coalesce(
+            sum(sleep_minutes) filter (where not coalesce(is_main_sleep, false)),
+            0
+        )::double as nap_minutes
     from sleep_sessions
     group by sleep_date
 )

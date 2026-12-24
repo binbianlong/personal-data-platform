@@ -107,9 +107,9 @@ def test_daily_sleep_replaces_daily_life_and_aggregates_by_jst_wake_date(
         ("2026-01-03", "missing", "2026-01-02 23:00:00", "2026-01-03 07:00:00", None, 0, 0),
         ("2026-01-04", None, None, None, None, None, 70),
         ("2026-01-05", None, None, None, None, None, 0),
-        ("2026-01-06", None, None, None, None, None, None),
-        ("2026-01-07", None, None, None, None, None, None),
-        ("2026-01-08", "classified", "2026-01-08 00:00:00", "2026-01-08 07:00:00", 400, 20, None),
+        ("2026-01-06", None, None, None, None, None, 25),
+        ("2026-01-07", None, None, None, None, None, 50),
+        ("2026-01-08", "classified", "2026-01-08 00:00:00", "2026-01-08 07:00:00", 400, 20, 45),
     ]
 
 

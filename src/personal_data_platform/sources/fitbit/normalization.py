@@ -238,8 +238,9 @@ def _sleep(payload: dict[str, object], point_id: str) -> tuple[Record, ...]:
         raise ValueError("sleep classification must be boolean")
     if nap is not None and not isinstance(nap, bool):
         raise ValueError("nap classification must be boolean")
-    # A short main sleep can also be flagged as a nap. Only fill an absent main flag.
-    if main_sleep is None and nap is True:
+    # Proto3 omits false booleans in JSON. An absent mainSleep flag in Google
+    # Health responses means non-main sleep rather than an unknown state.
+    if main_sleep is None:
         main_sleep = False
     category = string(payload["type"]).lower() if "type" in payload else None
     records = [

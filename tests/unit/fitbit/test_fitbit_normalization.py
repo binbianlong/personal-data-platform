@@ -109,13 +109,13 @@ def test_sleep_preserves_end_civil_date_and_keeps_overlapping_wakes_separate():
     )
 
 
-def test_missing_sleep_summary_and_main_classification_stay_unknown():
+def test_missing_sleep_summary_stays_unknown_and_omitted_main_is_false():
     point = sleep_point()
     del point["sleep"]["summary"]
     point["sleep"]["metadata"] = {"nap": False}
     session = normalize("sleep", point, "owner")[0]
     assert session.value is None
-    assert session.is_main_sleep is None
+    assert session.is_main_sleep is False
 
 
 @pytest.mark.parametrize(
@@ -124,11 +124,12 @@ def test_missing_sleep_summary_and_main_classification_stay_unknown():
         ({"nap": True}, False),
         ({"mainSleep": True, "nap": True}, True),
         ({"main": False}, False),
-        ({"nap": False}, None),
-        ({}, None),
+        ({"nap": False}, False),
+        ({"stagesStatus": "SUCCEEDED", "processed": True}, False),
+        ({}, False),
     ],
 )
-def test_nap_can_identify_non_main_sleep_but_cannot_override_main(metadata, expected):
+def test_absent_main_sleep_flag_defaults_to_false_without_overriding_main(metadata, expected):
     point = sleep_point()
     point["sleep"]["metadata"] = metadata
     assert normalize("sleep", point, "owner")[0].is_main_sleep is expected

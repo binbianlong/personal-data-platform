@@ -30,8 +30,8 @@ APIレスポンスはメモリだけで扱う。COMMIT不明時は接続を破�
 提供元の日付は`source_date`のまま保存する。睡眠は終了日、運動は開始日を取得cursorに使う。
 分心拍の終了は開始の1分後。不明な測定回数や、提供元にないsampleの終了時刻・睡眠IDは作らない。
 実睡眠分数はAPI summaryを使い、開始と終了の差で代用しない。自動検出の入眠0は既定値の場合がある。
-主睡眠の分類には`metadata.mainSleep`（別名`main`）を優先する。省略されていて`nap=true`のときだけ
-`is_main_sleep=false`とする。両方がtrueでも主睡眠と昼寝に二重計上しない。両方が不明なら分類はNULL。
+主睡眠の分類には`metadata.mainSleep`（別名`main`）を使う。Google Health APIのproto3 JSONでは`false`が省略されるため、
+`mainSleep`が省略されている睡眠記録は`is_main_sleep=false`とする。`mainSleep=true`と`nap=true`が同時に付いても主睡眠として扱い二重計上しない。
 運動の`active_seconds`は経過時間と異なり、未提供ならNULL。SpO2上下限は信頼区間であり観測最小・最大ではない。
 SNRは確率や%として扱わない。欠けた値と返却された0を区別する。
 
@@ -51,8 +51,8 @@ SNRは確率や%として扱わない。欠けた値と返却された0を区別
 ## 分析ビュー
 
 - `marts.daily_steps`: JST日境界で時間比例配分した歩数。分割片数と配分有無を保持する。
-- `marts.daily_active_zone`はJST日別のAZM。既に重み付け済みなので強度を再度掛けない。分類不明の分数は`unspecified_azm_minutes`にまとめる。下表の条件で0と欠測を区別する。
-- `marts.daily_sleep`は睡眠記録のある終了JST日につき1行。主睡眠が複数ある日は、実睡眠分数の降順（NULLは最後）、終了時刻の降順、IDの昇順で1件を選ぶ。主睡眠が確定しなければ主睡眠の列はNULL。入眠までの分数が0なら既定値の可能性があるため分析ではNULLにする。`nap_minutes`は`is_main_sleep = false`の実睡眠分数の合計。主睡眠だけの日は0、分類不明の睡眠や分数不明の昼寝がある日はNULL。
+- `marts.daily_active_zone`はJST日別のAZM。既に重み付け済みなので強度を再度掛けない。分類不明の分数は`unspecified_azm_minutes`にまとめる。APIはAZMが0の区間を返さないため、心拍ゾーンの記録がありAZM区間がない日は0とし、両方の記録がない日は行を作らない。
+- `marts.daily_sleep`は睡眠記録のある終了JST日につき1行。主睡眠が複数ある日は、実睡眠分数の降順（NULLは最後）、終了時刻の降順、IDの昇順で1件を選ぶ。主睡眠が確定しなければ主睡眠の列はNULL。入眠までの分数が0なら既定値の可能性があるため分析ではNULLにする。`nap_minutes`は主睡眠以外の実睡眠分数の合計で、該当する睡眠がない日は0とする。
 - `marts.daily_sleep_detail`: 親睡眠の終了JST日×kind×categoryごとの区間和集合分数。昼寝を含め、種類をまたいで足さない。
 - `marts.daily_health`は提供元の日付別の健康指標。日次・深睡眠のRMSSD、non-REM心拍、呼吸数の0と、既存の基準皮膚温・相対夜間温度の30日標準偏差の非有限値をNULLにする。HRVの4項目が同時に0ならエントロピーもNULL。単独のエントロピー0やSpO2標準偏差0は残す。
 - `marts.sleep_respiratory_summary`は提供元の睡眠呼吸サンプルごとに、睡眠全体・深睡眠・浅睡眠・REM睡眠を別々に評価する。呼吸数が0か未提供の区分のみ、呼吸数・標準偏差・SNRをNULLにする。
@@ -62,8 +62,7 @@ HRV・呼吸数・入眠時間の0を分析から除外するのは、既定値�
 | JST日内の記録 | 合計AZM | ゾーン別AZM | `interval_part_count` |
 |---|---|---|---|
 | AZM区間あり | 提供元の合計（明示的な0も含む） | 該当区間がないゾーンは0 | 1以上 |
-| AZM区間なし、全日を隙間なくLIGHTのみで観測 | 推定0 | 0 | 0 |
-| AZM区間なし、心拍ゾーンの観測に空白またはLIGHT以外がある | NULL | NULL | 0 |
+| AZM区間なし、心拍ゾーン区間あり | 0 | 0 | 0 |
 | 両方の区間なし | 行なし | 行なし | 行なし |
 
 提供元日次値はsampleから再計算しない。provider日付とJST日付は旅行時などに異なる。

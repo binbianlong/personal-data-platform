@@ -34,14 +34,13 @@ baseのBundle IDに表示名を付ける場合は、`base.app`へOSとBundle ID�
 位置は`base.location_point`、運動は`base.exercise_session`、分心拍は`base.heart_rate_minute`を直接参照する。
 日次と細かい記録をJOINするときは、先に比較する日付・粒度を揃えて行の増殖を防ぐ。
 
-次の例では、AZMの平均に終日LIGHTだった日の推定0を含め、判定できない日は除く。
-期間内に両方の区間がない日も数える場合は、カレンダーを起点にLEFT JOINする。
+次の例では、完了した日のAZM平均に、心拍ゾーンの記録がありAZMが0だった日も含めて集計する。
+期間内に両方の区間がない日（丸1日未装着など）も数える場合は、カレンダーを起点にLEFT JOINする。
 
 ```sql
 SELECT avg(active_zone_minutes) AS mean_azm,
-       count(active_zone_minutes) AS days_in_mean,
-       countif(active_zone_minutes = 0 AND interval_part_count = 0) AS inferred_zero_days,
-       countif(active_zone_minutes IS NULL) AS unknown_days_with_zone_data
+       count(*) AS observed_days,
+       countif(active_zone_minutes = 0) AS zero_azm_days
 FROM marts.daily_active_zone
 WHERE activity_date < (current_timestamp AT TIME ZONE 'Asia/Tokyo')::date;
 ```
