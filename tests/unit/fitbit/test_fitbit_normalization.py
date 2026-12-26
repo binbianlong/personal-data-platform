@@ -109,13 +109,38 @@ def test_sleep_preserves_end_civil_date_and_keeps_overlapping_wakes_separate():
     )
 
 
-def test_missing_sleep_summary_and_main_classification_stay_unknown():
+def test_missing_sleep_summary_stays_unknown_and_omitted_main_is_false():
     point = sleep_point()
     del point["sleep"]["summary"]
     point["sleep"]["metadata"] = {"nap": False}
     session = normalize("sleep", point, "owner")[0]
     assert session.value is None
-    assert session.is_main_sleep is None
+    assert session.is_main_sleep is False
+
+
+@pytest.mark.parametrize(
+    "metadata, expected",
+    [
+        ({"nap": True}, False),
+        ({"mainSleep": True, "nap": True}, True),
+        ({"main": False}, False),
+        ({"nap": False}, False),
+        ({"stagesStatus": "SUCCEEDED", "processed": True}, False),
+        ({}, False),
+    ],
+)
+def test_absent_main_sleep_flag_defaults_to_false_without_overriding_main(metadata, expected):
+    point = sleep_point()
+    point["sleep"]["metadata"] = metadata
+    assert normalize("sleep", point, "owner")[0].is_main_sleep is expected
+
+
+@pytest.mark.parametrize("invalid", [1, "false", []])
+def test_malformed_nap_flag_is_not_interpreted_as_sleep_classification(invalid):
+    point = sleep_point()
+    point["sleep"]["metadata"]["nap"] = invalid
+    with pytest.raises(ValueError, match="classification"):
+        normalize("sleep", point, "owner")
 
 
 def test_sleep_civil_end_with_changed_offset_controls_replacement_day():

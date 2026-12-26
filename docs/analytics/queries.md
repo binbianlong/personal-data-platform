@@ -27,9 +27,22 @@ baseのBundle IDに表示名を付ける場合は、`base.app`へOSとBundle ID�
 
 歩数・AZMには`marts.daily_steps`、`marts.daily_active_zone`を使う。主睡眠のID・開始・終了時刻と実睡眠・覚醒分数、昼寝の合計分数は`marts.daily_sleep`、段階別の内訳は`marts.daily_sleep_detail`を参照する。
 睡眠と起床日の歩数・AZM・利用時間を比較する場合は、`daily_sleep.sleep_date`と各日次ビューの`activity_date`で結合する。
-睡眠の帰属日は親睡眠の終了JST日、`base.health_daily.source_date`は提供元の日付であり、旅行時などには一致しない。
+睡眠の帰属日は親睡眠の終了JST日、`marts.daily_health.source_date`は提供元の日付であり、旅行時などには一致しない。
 睡眠詳細はkind/category別の値で、種類をまたいで実睡眠時間として足さない。
+日次健康指標は`marts.daily_health`、睡眠中の呼吸数は`marts.sleep_respiratory_summary`を使う。
+自動記録の既定値などを除外する条件と、AZMの0と欠測の違いは[Fitbitの分析ビュー](../sources/fitbit/data-model.md#分析ビュー)を参照する。
 位置は`base.location_point`、運動は`base.exercise_session`、分心拍は`base.heart_rate_minute`を直接参照する。
 日次と細かい記録をJOINするときは、先に比較する日付・粒度を揃えて行の増殖を防ぐ。
+
+次の例では、完了した日のAZM平均に、心拍ゾーンの記録がありAZMが0だった日も含めて集計する。
+期間内に両方の区間がない日（丸1日未装着など）も数える場合は、カレンダーを起点にLEFT JOINする。
+
+```sql
+SELECT avg(active_zone_minutes) AS mean_azm,
+       count(*) AS observed_days,
+       countif(active_zone_minutes = 0) AS zero_azm_days
+FROM marts.daily_active_zone
+WHERE activity_date < (current_timestamp AT TIME ZONE 'Asia/Tokyo')::date;
+```
 
 ビューの定義と単位は[データモデル](../platform/data-model.md)を参照する。

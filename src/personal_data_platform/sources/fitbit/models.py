@@ -41,6 +41,7 @@ DATA_TYPES = (
 )
 WEBHOOK_TYPES = tuple(kind for kind in DATA_TYPES if kind != "daily-vo2-max")
 DATE_TYPES = (*DAILY_TYPES, "sleep", "exercise")
+FILL_MISSING_TYPES = ("steps", "distance", "sleep")
 RECORD_AGGREGATION_VERSION = "records-v1"
 CIVIL_RECORD_AGGREGATION_VERSION = "records-civil-v1"
 AcquisitionMode = Literal["legacy", "bounded_minutes", "bounded_steps"]
@@ -417,6 +418,6 @@ class HeartRateMinuteSnapshot:
 
 @dataclass(frozen=True, slots=True)
 class WriteResult:
-    outcome: Literal["range_replaced", "unchanged"]
+    outcome: Literal["range_replaced", "zeros_inserted", "sleep_classified", "unchanged"]
     submitted_rows: int
     accepted_ranges: tuple[tuple[datetime, datetime], ...]

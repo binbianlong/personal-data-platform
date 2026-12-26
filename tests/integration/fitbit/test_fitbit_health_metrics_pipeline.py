@@ -52,6 +52,33 @@ def test_missing_metrics_are_not_filled_with_zero(warehouse):
     assert warehouse.query_value("SELECT distance_meters FROM base.distance_interval") == 0
 
 
+@pytest.mark.parametrize(
+    "kind,field,table,column,total",
+    [
+        ("steps", "count", "steps_interval", "steps", 12),
+        ("distance", "millimeters", "distance_interval", "distance_meters", 0.012),
+    ],
+)
+def test_reacquiring_sparse_history_restores_only_reported_zero_intervals(
+    warehouse, kind, field, table, column, total
+):
+    from tests.fitbit_points import fetch_points, interval
+
+    moving = {kind: {"interval": interval(), field: "12"}}
+    stationary = {kind: {"interval": interval("2026-09-01T00:01:00Z", "2026-09-01T00:02:00Z")}}
+    explicit = {
+        kind: {"interval": interval("2026-09-01T00:03:00Z", "2026-09-01T00:04:00Z"), field: "0"}
+    }
+    apply(warehouse, fetch_points(kind, [moving]))
+    complete = fetch_points(kind, [moving, stationary, explicit])
+    apply(warehouse, complete)
+    assert apply(warehouse, complete).outcome == "unchanged"
+    # No record was returned for 00:02.
+    assert warehouse.query_rows(
+        f"select minute(start_at), {column} from base.{table} order by start_at"
+    ) == [(0, total), (1, 0), (3, 0)]
+
+
 def test_sleep_summary_columns_preserve_missing_and_zero_values(warehouse):
     from personal_data_platform.sources.fitbit.models import Window
     from tests.fitbit_points import FakeTransport, client, sleep_point

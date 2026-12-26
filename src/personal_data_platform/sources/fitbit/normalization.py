@@ -231,9 +231,17 @@ def _sleep(payload: dict[str, object], point_id: str) -> tuple[Record, ...]:
     cursor = date_cursor(source_date)
     summary = object_dict(payload.get("summary", {}))
     minutes = summary.get("minutesAsleep")
-    main_sleep = _alias(object_dict(payload.get("metadata", {})), "mainSleep", "main")
+    metadata = object_dict(payload.get("metadata", {}))
+    main_sleep = _alias(metadata, "mainSleep", "main")
+    nap = metadata.get("nap")
     if main_sleep is not None and not isinstance(main_sleep, bool):
         raise ValueError("sleep classification must be boolean")
+    if nap is not None and not isinstance(nap, bool):
+        raise ValueError("nap classification must be boolean")
+    # Proto3 omits false booleans in JSON. An absent mainSleep flag in Google
+    # Health responses means non-main sleep rather than an unknown state.
+    if main_sleep is None:
+        main_sleep = False
     category = string(payload["type"]).lower() if "type" in payload else None
     records = [
         Record(
@@ -335,6 +343,14 @@ def _optional_number(payload: dict[str, object], field: str) -> float | None:
     return None if value is None else _number(value)
 
 
+def _optional_temperature(payload: dict[str, object], field: str) -> float | None:
+    # Google Health can send NaN for an unavailable baseline or dispersion.
+    value = payload.get(field)
+    if value is None or value == "NaN" or (isinstance(value, float) and math.isnan(value)):
+        return None
+    return _number(value)
+
+
 def _optional_integer(payload: dict[str, object], field: str) -> int | None:
     value = payload.get(field)
     return None if value is None else _integer(value)
@@ -388,8 +404,8 @@ def _health_metric(
         elif kind == "daily-sleep-temperature-derivations":
             details = SleepTemperatureDaily(
                 _number(payload["nightlyTemperatureCelsius"]),
-                _optional_number(payload, "baselineTemperatureCelsius"),
-                _optional_number(payload, "relativeNightlyStddev30dCelsius"),
+                _optional_temperature(payload, "baselineTemperatureCelsius"),
+                _optional_temperature(payload, "relativeNightlyStddev30dCelsius"),
             )
         elif kind == "daily-vo2-max":
             estimated = payload.get("estimated")

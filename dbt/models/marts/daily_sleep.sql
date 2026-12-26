@@ -11,22 +11,25 @@ with sleep_sessions as (
         end_at,
         sleep_minutes,
         awake_minutes,
+        sleep_latency_minutes,
         is_main_sleep
     from {{ source('base', 'sleep_session').include(database=false) }}
 ), main_sleep as (
-    select sleep_date, sleep_session_id, start_at, end_at, sleep_minutes, awake_minutes
+    select *
     from sleep_sessions
     where is_main_sleep is true
     qualify row_number() over (
         partition by sleep_date
         order by sleep_minutes desc nulls last, end_at desc, sleep_session_id
     ) = 1
-), naps as (
+), daily as (
     select
         sleep_date,
-        case when count(sleep_minutes) = count(*) then sum(sleep_minutes) end as nap_minutes
+        coalesce(
+            sum(sleep_minutes) filter (where not coalesce(is_main_sleep, false)),
+            0
+        )::double as nap_minutes
     from sleep_sessions
-    where is_main_sleep is false
     group by sleep_date
 )
 
@@ -37,6 +40,7 @@ select
     main_sleep.end_at,
     main_sleep.sleep_minutes,
     main_sleep.awake_minutes,
-    case when naps.sleep_date is null then 0 else naps.nap_minutes end as nap_minutes
-from main_sleep
-full outer join naps using (sleep_date)
+    daily.nap_minutes,
+    nullif(main_sleep.sleep_latency_minutes, 0) as sleep_latency_minutes
+from daily
+left join main_sleep using (sleep_date)

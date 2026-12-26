@@ -19,7 +19,7 @@ sources:
     - name: sleep_type
       description: 提供元の睡眠データ種別。NULLは不明・未取得・未算出。
     - name: is_main_sleep
-      description: 提供元の主睡眠フラグ。NULLは不明・未取得・未算出。
+      description: 提供元の主睡眠フラグ。Google Health APIのJSONではfalseが省略されるため、省略時はFALSEとして保存する。
     - name: awake_minutes
       description: 睡眠期間内の覚醒分数。NULLは不明・未取得・未算出。
     - name: sleep_period_minutes

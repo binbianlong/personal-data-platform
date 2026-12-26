@@ -20,7 +20,7 @@ from personal_data_platform.storage.warehouse import Warehouse
 
 from .api import HealthClient
 from .lease import FitbitLeaseBusy, fitbit_sync_lease
-from .models import DATA_TYPES, DATE_TYPES, Window, date_cursor
+from .models import DATA_TYPES, DATE_TYPES, FILL_MISSING_TYPES, Window, date_cursor
 from .oauth import GoogleOAuth
 from .service import create_pubsub_app, create_worker_app
 from .signatures import TinkSignatures
@@ -128,11 +128,17 @@ def sync_windows(start: datetime, end: datetime, data_types: tuple[str, ...]) ->
 
 
 def run_sync_from_env(
-    *, start: datetime, end: datetime, data_types: tuple[str, ...] = DATA_TYPES
+    *,
+    start: datetime,
+    end: datetime,
+    data_types: tuple[str, ...] = DATA_TYPES,
+    fill_missing_only: bool = False,
 ) -> int:
     """Acquire an explicit range; progress lives in committed ranges and coverage."""
     if start.tzinfo is None or end.tzinfo is None or start >= end or not data_types:
         raise ValueError("sync needs an increasing timezone-aware range and data types")
+    if fill_missing_only and any(kind not in FILL_MISSING_TYPES for kind in data_types):
+        raise ValueError("--fill-missing-only requires --data-type steps, distance or sleep")
     warehouse = _warehouse()
     owner = str(uuid4())
     try:
@@ -143,6 +149,7 @@ def run_sync_from_env(
                 warehouse=warehouse,
                 lease_owner=owner,
                 timeout_seconds=50 * 60,
+                fill_missing_only=fill_missing_only,
             )
         payload = json.loads(json.dumps(asdict(result), default=str))
         if payload["first_incomplete"] is not None:

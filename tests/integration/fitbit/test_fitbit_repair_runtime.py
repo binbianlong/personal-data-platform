@@ -223,3 +223,149 @@ def test_old_notification_still_fetches_its_historical_range(manual_env, mode):
         ]
     finally:
         warehouse.close()
+
+
+@pytest.mark.parametrize("kind,metric", [("steps", "steps"), ("distance", "distance_meters")])
+def test_fill_missing_only_preserves_historical_steps_and_distance(
+    manual_env, monkeypatch, capsys, kind, metric
+):
+    from personal_data_platform.cli import main
+    from personal_data_platform.sources.fitbit.models import Record, Snapshot
+
+    minute = timedelta(minutes=1)
+    table = f"base.{kind}_interval"
+    args = [
+        "fitbit",
+        "sync",
+        "--from",
+        NOW.isoformat(),
+        "--to",
+        (NOW + 5 * minute).isoformat(),
+        "--data-type",
+        kind,
+        "--fill-missing-only",
+    ]
+    warehouse = manual_env.warehouse()
+    warehouse.connection.execute(
+        f"""
+        insert into {table} ({kind}_interval_id, start_at, end_at, {metric}) values
+            ('legacy', ?, ?, 9), ('moving', ?, ?, 12), ('moved', ?, ?, 20)
+        """,
+        [
+            NOW - minute,
+            NOW + minute / 2,
+            NOW + minute,
+            NOW + 2 * minute,
+            NOW + 6 * minute,
+            NOW + 7 * minute,
+        ],
+    )
+    warehouse.close()
+
+    def record(identity, index, value):
+        at = NOW + index * minute
+        return Record(kind, identity, at, at, at + minute, value)
+
+    rows = (
+        record("covered", 0, 0),  # overlaps legacy interval, different ID
+        record("moving", 1, 98),  # revised positive value
+        record("moved", 2, 0),  # same ID outside the requested window
+        record("new", 3, 0),
+        record("extra", 4, 25),  # new nonzero interval
+    )
+    monkeypatch.setattr(
+        manual_env.api,
+        "fetch_snapshot",
+        lambda window, subject_key: Snapshot(subject_key, window, NOW, rows),
+    )
+    assert main(args) == 0
+    assert main(args) == 0
+    rows = ()
+    assert main(args) == 0
+    entries = [json.loads(line) for line in capsys.readouterr().err.splitlines()]
+    summaries = [r["summary"] for r in entries if r.get("event") == "fitbit_acquisition"]
+    assert [(s["outcome"], s["submitted_rows"]) for s in summaries] == [
+        ("zeros_inserted", 1),
+        ("unchanged", 0),
+        ("unchanged", 0),
+    ]
+    assert all(s["accepted_ranges"] == [] for s in summaries)
+    warehouse = manual_env.warehouse()
+    assert warehouse.query_rows(
+        f"select {kind}_interval_id, {metric} from {table} order by start_at"
+    ) == [("legacy", 9), ("moving", 12), ("new", 0), ("moved", 20)]
+    assert warehouse.query_value("select count(*) from ops.job_lock") == 0
+    warehouse.close()
+
+
+def test_fill_missing_only_classifies_exact_sleep_matches_and_keeps_details(
+    manual_env, monkeypatch, capsys
+):
+    from personal_data_platform.cli import main
+    from tests.fitbit_points import fetch_points, sleep_point
+    from tests.integration.fitbit.test_fitbit_writer import apply
+
+    point = sleep_point()
+    point["sleep"]["metadata"] = {"nap": True}
+    fresh = fetch_points("sleep", [point], subject_key="self")
+    nap, *details = fresh.records
+    # The old export and the current API can disagree on IDs, times and minutes.
+    old = replace(nap, is_main_sleep=None)
+    stored = (
+        old,
+        *details,
+        replace(old, record_id="legacy"),
+        replace(old, record_id="main"),
+        replace(old, record_id="changed-time"),
+        replace(old, record_id="changed-minutes"),
+        replace(old, record_id="classified", is_main_sleep=True),
+    )
+    warehouse = manual_env.warehouse()
+    apply(warehouse, replace(fresh, records=stored))
+    original_details = warehouse.query_rows("select * from base.sleep_detail order by 1")
+    warehouse.close()
+    current = (
+        nap,
+        replace(nap, record_id="new"),
+        replace(nap, record_id="main", is_main_sleep=True),
+        replace(nap, record_id="changed-time", end=nap.end + timedelta(minutes=1)),
+        replace(nap, record_id="changed-minutes", value=450),
+        replace(nap, record_id="classified"),
+    )
+    monkeypatch.setattr(
+        manual_env.api,
+        "fetch_snapshot",
+        lambda window, subject_key: replace(fresh, records=current),
+    )
+    args = [
+        "fitbit",
+        "sync",
+        "--from",
+        "2026-09-01",
+        "--to",
+        "2026-09-02",
+        "--data-type",
+        "sleep",
+        "--fill-missing-only",
+    ]
+    assert main(args) == 0
+    assert main(args) == 0
+    entries = [json.loads(line) for line in capsys.readouterr().err.splitlines()]
+    summaries = [r["summary"] for r in entries if r.get("event") == "fitbit_acquisition"]
+    assert [(s["outcome"], s["submitted_rows"]) for s in summaries] == [
+        ("sleep_classified", 2),
+        ("unchanged", 0),
+    ]
+    warehouse = manual_env.warehouse()
+    assert dict(
+        warehouse.query_rows("select sleep_session_id, is_main_sleep from base.sleep_session")
+    ) == {
+        nap.record_id: False,
+        "main": True,
+        "legacy": None,
+        "changed-time": None,
+        "changed-minutes": None,
+        "classified": True,
+    }
+    assert warehouse.query_rows("select * from base.sleep_detail order by 1") == original_details
+    warehouse.close()

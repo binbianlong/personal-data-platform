@@ -18,6 +18,7 @@ from .lease import fence_fitbit_lease, require_fitbit_lease
 from .models import (
     DAILY_TYPES,
     DATE_TYPES,
+    FILL_MISSING_TYPES,
     SAMPLE_TYPES,
     TABLES,
     HeartRateMinuteSnapshot,
@@ -39,13 +40,9 @@ def commit_fitbit_snapshot(
     owner_id: str,
     deadline: float,
     monotonic: Callable[[], float] = time.monotonic,
+    fill_missing_only: bool = False,
 ) -> WriteResult:
     """Commit one acquired range only if its owner keeps the lease until the deadline."""
-    batch = (
-        FitbitMinuteBatch(snapshot)
-        if isinstance(snapshot, HeartRateMinuteSnapshot)
-        else FitbitBatch(snapshot)
-    )
 
     def remaining() -> int:
         seconds = deadline - monotonic()
@@ -56,7 +53,20 @@ def commit_fitbit_snapshot(
     require_fitbit_lease(warehouse, owner_id, remaining_seconds=remaining())
     with warehouse.transaction("Fitbit snapshot") as connection:
         fence_fitbit_lease(connection, owner_id, remaining_seconds=remaining())
-        result = batch.write_snapshot(connection)
+        if fill_missing_only:
+            if (
+                not isinstance(snapshot, Snapshot)
+                or snapshot.window.data_type not in FILL_MISSING_TYPES
+            ):
+                raise ValueError("unsupported type for partial repair")
+            if snapshot.window.data_type == "sleep":
+                result = _classify_missing_sleep(connection, snapshot)
+            else:
+                result = _insert_missing_zeros(connection, snapshot)
+        elif isinstance(snapshot, HeartRateMinuteSnapshot):
+            result = FitbitMinuteBatch(snapshot).write_snapshot(connection)
+        else:
+            result = FitbitBatch(snapshot).write_snapshot(connection)
         fence_fitbit_lease(connection, owner_id, remaining_seconds=remaining())
         return result
 
@@ -210,6 +220,66 @@ def _upsert(
         f"ON CONFLICT ({key}) DO UPDATE SET {updates}",
         [rows],
     )
+
+
+def _classify_missing_sleep(connection: DuckDBPyConnection, snapshot: Snapshot) -> WriteResult:
+    """Only classify the same session. Never replace historical sessions or details."""
+    rows = [
+        {"sleep_session_id": record.record_id, **record_values(record)}
+        for record in snapshot.records
+        if record.kind == "sleep" and record.is_main_sleep is not None and record.value is not None
+    ]
+    if not rows:
+        return WriteResult("unchanged", 0, ())
+    updated = connection.execute(
+        """
+        update base.sleep_session as s set is_main_sleep = r.is_main_sleep
+        from unnest(?) incoming(r)
+        where s.is_main_sleep is null
+          and s.sleep_session_id = r.sleep_session_id and s.source_date = r.source_date
+          and s.start_at = r.start_at and s.end_at = r.end_at
+          and s.sleep_minutes = r.sleep_minutes
+        """,
+        [rows],
+    ).fetchone()
+    assert updated is not None
+    count = int(updated[0])
+    return WriteResult("sleep_classified" if count else "unchanged", count, ())
+
+
+def _insert_missing_zeros(connection: DuckDBPyConnection, snapshot: Snapshot) -> WriteResult:
+    """Only fill uncovered time. Historical records may use different IDs and values."""
+    table = TABLES[snapshot.window.data_type]
+    key = f"{table}_id"
+    rows = []
+    previous_end = snapshot.window.start
+    for record in sorted(snapshot.records, key=lambda item: item.start):
+        if record.end is None or record.start < previous_end:
+            raise ValueError("ambiguous interval in zero backfill")
+        previous_end = record.end
+        if record.value == 0 and record.end <= snapshot.window.end:
+            rows.append({key: record.record_id, **record_values(record)})
+    if not rows:
+        return WriteResult("unchanged", 0, ())
+
+    columns = tuple(rows[0])
+    projection = ",".join(f"r.{field}::{_column_type(field)}" for field in columns)
+    inserted = connection.execute(
+        f"""
+        insert into base.{table} ({",".join(columns)})
+        select {projection} from unnest(?) incoming(r)
+        where not exists (
+            select 1 from base.{table} old
+            where old.start_at < ? and old.end_at > ?
+              and old.start_at < r.end_at and old.end_at > r.start_at
+        )
+        on conflict ({key}) do nothing
+        """,
+        [rows, snapshot.window.end, snapshot.window.start],
+    ).fetchone()
+    assert inserted is not None
+    count = int(inserted[0])
+    return WriteResult("zeros_inserted" if count else "unchanged", count, ())
 
 
 def _delete(connection: DuckDBPyConnection, table: str, key: str, ids: list[object]) -> None:
