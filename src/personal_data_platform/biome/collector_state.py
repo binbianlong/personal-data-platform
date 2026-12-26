@@ -1,4 +1,4 @@
-"""Durable pending payloads and compact Screen Time acknowledgement state."""
+"""Store pending Screen Time snapshots and the latest acknowledged Raw per segment."""
 
 from __future__ import annotations
 
@@ -6,7 +6,6 @@ import fcntl
 import gzip
 import os
 import sqlite3
-import tempfile
 import zlib
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
@@ -31,7 +30,9 @@ CREATE TABLE IF NOT EXISTS file_state (
     observed_at TEXT NOT NULL,
     parser_version TEXT,
     status TEXT NOT NULL CHECK (status IN ('pending', 'sent')),
-    payload_path TEXT
+    compressed_payload BLOB CHECK (
+        typeof(compressed_payload) = 'blob' OR (status = 'sent' AND compressed_payload IS NULL)
+    )
 );
 CREATE INDEX IF NOT EXISTS file_state_segment ON file_state(segment_key, observed_at);
 CREATE TABLE IF NOT EXISTS event_reference (
@@ -51,7 +52,7 @@ class PendingObservation:
 
 
 class CollectorState:
-    """Keep all pending snapshots and only the latest sent metadata per segment."""
+    """Keep all pending snapshots and only the latest sent snapshot per segment."""
 
     def __init__(self, path: Path, *, source_id: str) -> None:
         self.source_id = source_id
@@ -59,7 +60,6 @@ class CollectorState:
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.path.touch(mode=0o600, exist_ok=True)
         self.path.chmod(0o600)
-        self.payload_directory = self.path.with_suffix(".payloads")
         with self._connect() as connection:
             tables = {
                 r[0]
@@ -69,9 +69,37 @@ class CollectorState:
                 raise RuntimeError(
                     "collector SQLite requires explicit migration; existing state retained"
                 )
-            connection.executescript(_SCHEMA)
-        self.payload_directory.mkdir(mode=0o700, exist_ok=True)
-        self.payload_directory.chmod(0o700)
+            columns = {r[1] for r in connection.execute("PRAGMA table_info(file_state)")}
+            if "payload_path" in columns:
+                self._migrate_external_payloads(connection)
+            else:
+                connection.executescript(_SCHEMA)
+
+    def _migrate_external_payloads(self, connection: sqlite3.Connection) -> None:
+        """Import the previous collector's files atomically. Leave its files intact."""
+        # user_version tracks warehouse bootstrap, not the local storage format.
+        with self.lock(), connection:
+            connection.executescript(f"""
+                BEGIN IMMEDIATE;
+                ALTER TABLE file_state RENAME TO external_file_state;
+                DROP INDEX IF EXISTS file_state_segment;
+                {_SCHEMA}
+            """)
+            connection.row_factory = sqlite3.Row
+            rows = connection.execute("SELECT * FROM external_file_state")
+            expected = [r[1] for r in connection.execute("PRAGMA table_info(file_state)")]
+            if [col[0] for col in rows.description] != [*expected[:-1], "payload_path"]:
+                raise RuntimeError("unexpected collector schema; existing state retained")
+            for row in rows:
+                identity = self._identity_from_row(row)
+                compressed = _read_external_payload(
+                    row["payload_path"], row["status"], identity.sha256
+                )
+                connection.execute(
+                    "INSERT INTO file_state VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (*row[:-1], compressed),
+                )
+            connection.execute("DROP TABLE external_file_state")
 
     @contextmanager
     def lock(self) -> Iterator[None]:
@@ -99,15 +127,28 @@ class CollectorState:
         format_observed_at(observed_at)
         digest = sha256_hex(raw_bytes)
         with self._connect() as connection:
+            connection.row_factory = sqlite3.Row
             connection.execute("BEGIN IMMEDIATE")
             latest = connection.execute(
-                "SELECT * FROM file_state WHERE segment_key = ? ORDER BY observed_at DESC, snapshot_key DESC LIMIT 1",
+                "SELECT snapshot_key, content_sha256, status, parser_version, "
+                "compressed_payload IS NULL AS missing_payload FROM file_state WHERE segment_key = ? "
+                "ORDER BY observed_at DESC, snapshot_key DESC LIMIT 1",
                 (segment_key,),
             ).fetchone()
-            if latest is not None and latest[3] == digest:
-                if latest[6] == "pending":
-                    return self._pending_from_row(latest)
-                if latest[5] == parser_version:
+            if latest is not None and latest["content_sha256"] == digest:
+                key = latest["snapshot_key"]
+                if latest["status"] == "pending":
+                    row = connection.execute(
+                        "SELECT * FROM file_state WHERE snapshot_key = ?", (key,)
+                    ).fetchone()
+                    return self._pending_from_row(row)
+                if latest["missing_payload"]:
+                    # A pre-migration ACK already delivered these exact bytes.
+                    connection.execute(
+                        "UPDATE file_state SET compressed_payload = ? WHERE snapshot_key = ?",
+                        (gzip_raw_bytes(raw_bytes), key),
+                    )
+                if latest["parser_version"] == parser_version:
                     return None
             effective = observed_at.astimezone(UTC)
             previous = connection.execute("SELECT max(observed_at) FROM file_state").fetchone()[0]
@@ -117,20 +158,6 @@ class CollectorState:
                 self.source_id, device_key, stream, segment_key, effective, digest
             )
             compressed = gzip_raw_bytes(raw_bytes)
-            payload_path = self.payload_directory / (
-                sha256_hex(identity.object_key.encode()) + ".segb.gz"
-            )
-            # The rename and directory fsync precede SQLite's durable pending row.
-            fd, temporary = tempfile.mkstemp(dir=self.payload_directory)
-            try:
-                with os.fdopen(fd, "wb") as payload:
-                    payload.write(compressed)
-                    payload.flush()
-                    os.fsync(payload.fileno())
-                os.replace(temporary, payload_path)
-                _sync_directory(self.payload_directory)
-            finally:
-                Path(temporary).unlink(missing_ok=True)
             connection.execute(
                 "INSERT INTO file_state VALUES (?, ?, ?, ?, ?, NULL, 'pending', ?)",
                 (
@@ -139,7 +166,7 @@ class CollectorState:
                     device_key,
                     digest,
                     effective.isoformat(),
-                    str(payload_path),
+                    compressed,
                 ),
             )
             connection.commit()
@@ -147,37 +174,29 @@ class CollectorState:
 
     def pending(self, *, stream: str | None = None) -> list[PendingObservation]:
         with self._connect() as connection:
+            connection.row_factory = sqlite3.Row
             rows = connection.execute(
                 "SELECT * FROM file_state WHERE status = 'pending' ORDER BY observed_at, snapshot_key"
             ).fetchall()
         values = [self._pending_from_row(row) for row in rows]
         return [value for value in values if stream is None or value.identity.stream == stream]
 
-    def _pending_from_row(self, row: sqlite3.Row | tuple[object, ...]) -> PendingObservation:
-        key, segment, device, digest, observed, parser, _, path = row
+    def _identity_from_row(self, row: sqlite3.Row) -> ScreenTimeRawIdentity:
+        observed_at = datetime.fromisoformat(row["observed_at"])
         raw = parse_raw_object_key(
-            str(key),
+            row["snapshot_key"],
             source_id=self.source_id,
-            storage_created_at=datetime.fromisoformat(str(observed)),
+            storage_created_at=observed_at,
             storage_generation=1,
         )
         if (raw.logical_key, raw.subject_key, raw.sha256, raw.observed_at) != (
-            segment,
-            device,
-            digest,
-            datetime.fromisoformat(str(observed)),
+            row["segment_key"],
+            row["device_key"],
+            row["content_sha256"],
+            observed_at,
         ):
             raise RuntimeError("collector state contains an inconsistent snapshot key")
-        try:
-            if path is None:
-                raise OSError("missing path")
-            compressed = Path(str(path)).read_bytes()
-            payload = gzip.decompress(compressed)
-        except (OSError, EOFError, ValueError, zlib.error) as error:
-            raise RuntimeError("pending payload unavailable or corrupt") from error
-        if sha256_hex(payload) != digest:
-            raise RuntimeError("pending payload hash mismatch")
-        identity = ScreenTimeRawIdentity(
+        return ScreenTimeRawIdentity(
             self.source_id,
             raw.subject_key,
             raw.stream,
@@ -185,9 +204,11 @@ class CollectorState:
             raw.observed_at,
             raw.sha256,
         )
-        return PendingObservation(
-            identity, compressed, parser_version=str(parser) if parser is not None else None
-        )
+
+    def _pending_from_row(self, row: sqlite3.Row) -> PendingObservation:
+        identity = self._identity_from_row(row)
+        compressed = _verify_payload(row["compressed_payload"], identity.sha256)
+        return PendingObservation(identity, compressed, parser_version=row["parser_version"])
 
     def pin_parser(self, snapshot_key: str, parser_version: str) -> None:
         with self._connect() as connection:
@@ -236,8 +257,6 @@ class CollectorState:
 
     def mark_loaded(self, snapshot_key: str, *, event_keys: Sequence[str]) -> None:
         """Atomically ACK and adopt references after the remote commit is confirmed."""
-        # Reclaim older sent bytes before pruning their only deletion evidence.
-        self.cleanup_sent_payloads()
         with self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             oldest = connection.execute(
@@ -260,20 +279,6 @@ class CollectorState:
                 "UPDATE file_state SET status = 'sent' WHERE snapshot_key = ?", (snapshot_key,)
             )
             connection.commit()
-        self.cleanup_sent_payloads()
-
-    def cleanup_sent_payloads(self) -> None:
-        with self._connect() as connection:
-            rows = connection.execute(
-                "SELECT snapshot_key, payload_path FROM file_state WHERE status = 'sent' AND payload_path IS NOT NULL"
-            ).fetchall()
-            for key, path in rows:
-                Path(path).unlink(missing_ok=True)
-                _sync_directory(Path(path).parent)
-                connection.execute(
-                    "UPDATE file_state SET payload_path = NULL WHERE snapshot_key = ? AND status = 'sent'",
-                    (key,),
-                )
 
     def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self.path, timeout=30)
@@ -282,9 +287,25 @@ class CollectorState:
         return connection
 
 
-def _sync_directory(path: Path) -> None:
-    fd = os.open(path, os.O_RDONLY)
+def _read_external_payload(path: str | None, status: str, digest: str) -> bytes | None:
+    if path is not None:
+        try:
+            return _verify_payload(Path(path).read_bytes(), digest)
+        except FileNotFoundError:
+            # Previous versions could stop between unlink and clearing the sent path.
+            pass
+    if status == "sent":
+        return None
+    raise RuntimeError("pending payload unavailable")
+
+
+def _verify_payload(compressed: object, digest: str) -> bytes:
+    if not isinstance(compressed, bytes):
+        raise RuntimeError("collector payload unavailable")
     try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
+        payload = gzip.decompress(compressed)
+    except (OSError, EOFError, ValueError, zlib.error) as error:
+        raise RuntimeError("collector payload corrupt") from error
+    if sha256_hex(payload) != digest:
+        raise RuntimeError("collector payload hash mismatch")
+    return compressed

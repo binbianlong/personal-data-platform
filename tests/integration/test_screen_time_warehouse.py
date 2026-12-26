@@ -91,6 +91,6 @@ def test_both_collectors_preserve_pending_until_real_warehouse_commit(
         assert fresh.query_value(f"SELECT count(*) FROM base.{other}_event") == 0
         with state._connect() as local:
             assert local.execute("SELECT count(*) FROM event_reference").fetchone()[0] == 1
-            assert local.execute("SELECT status,payload_path FROM file_state").fetchall() == [
-                ("sent", None)
-            ]
+            assert local.execute(
+                "SELECT status, compressed_payload FROM file_state"
+            ).fetchall() == [("sent", pending.compressed_payload)]

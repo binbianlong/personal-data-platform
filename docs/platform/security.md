@@ -7,7 +7,7 @@
 - ログへ出してよい識別情報は疑似化key、object hash、件数、error codeに限定する。
   例外は型とコード位置だけをJSONログの`exception`へ残し、例外メッセージは出さない。
 - GCS Rawの通常削除権限をCollector、Loader、Reconciliationへ与えない。
-- MacのSQLiteとKeychainは現在userの権限で保持し、SQLiteのACK後に確定済みpendingファイルを整理する。未確定bytesは保持する。
+- MacのSQLiteにはアプリ利用履歴を含むRawも保存する。DBは`0600`、専用ディレクトリは`0700`とし、バックアップも同様に保護する。
 - productionと別のRawを使うtestはGCS bucketとMotherDuck databaseを分離し、権限も共有しない。
   preflightは専用bucketの`test/preflight/`と検証用databaseに権限を限定する。
 
@@ -17,7 +17,7 @@
 
 | 実行主体 | capability |
 |---|---|
-| Local Collector | GCS権限なし。SQLiteの状態・外部pendingファイルとMotherDuck writer tokenを使う |
+| Local Collector | GCS権限なし。SQLiteのRaw・送信状態とMotherDuck writer tokenを使う |
 | 共通runtime Service Account | worker・日次JobのOAuth/DB secret accessと西部Rawへのlist / read |
 | Fitbit receiver | Webhook検証secretとPub/Sub publisher |
 | OwnTracks receiver | OwnTracks認証secretと`raw/owntracks/v1/`へのcreateだけ |

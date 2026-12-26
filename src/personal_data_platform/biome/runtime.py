@@ -161,7 +161,6 @@ def _load_pending(state: CollectorState, warehouse: Warehouse, *, source: Screen
     loaded = 0
     deadline = time.monotonic() + 20 * 60
     _ensure_initialized(state, warehouse)
-    state.cleanup_sent_payloads()
     for pending in state.pending(stream=source.stream):
         if time.monotonic() >= deadline:
             raise TimeoutError("Screen Time delivery deadline exceeded")

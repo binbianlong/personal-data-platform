@@ -4,8 +4,8 @@
 ChatGPTのプラグインからBigQueryを使えないため、実行環境はGCPでも保存先にはMotherDuckを使う。
 
 ```text
-iPhone Collector -> 専用SQLite + pendingファイル -> base.iphone_screen_time_event
-Mac Collector    -> 専用SQLite + pendingファイル -> base.mac_screen_time_event
+iPhone Collector -> 専用SQLite（圧縮Raw・送信状態） -> base.iphone_screen_time_event
+Mac Collector    -> 専用SQLite（圧縮Raw・送信状態） -> base.mac_screen_time_event
 OwnTracks -> receiver -> GCS Raw -> Pub/Sub -> worker -> base.location_point
 Google Health Webhook -> receiver -> Pub/Sub -> worker -> API完全取得 -> base
 
@@ -23,7 +23,7 @@ Deploy -> ビュー定義が変わったときにdbt run/test
 | `marts` | dbtが定義する利用区間・日次集計。10ビューで、元データの変更をquery時に反映する |
 | `ops.job_lock` | Fitbitの通知処理・日次補修・手動同期が共有する期限付きlease |
 | `ops.schema_migration` | 適用済みSQLとchecksum |
-| 各CollectorのSQLite | `file_state`と`event_reference`。送信待ちと確定済み参照 |
+| 各CollectorのSQLite | `file_state`に全送信待ちと各segmentの最新送信済みRaw、`event_reference`に採用済みイベントの参照 |
 | GCS | OwnTracksの不変Raw。無期限保持 |
 
 カラム・単位・NULL・日付の定義は[データモデル](data-model.md)と各table/columnのCOMMENTを参照する。
@@ -43,10 +43,10 @@ COMMIT結果不明やROLLBACK失敗では接続を再利用せず、後続の保
 |---|---|
 | OwnTracks | Rawの端末・内容から作る決定的IDで再送を判定。GCSとbase IDを照合し欠落を修復する |
 | Fitbit | lease内でAPIを取得し直す。完全取得できた種別・範囲だけ更新し、古い保存済みレスポンスは再適用しない |
-| iPhone / Mac | pendingの同じbytes・IDを順番に再送する。DB確定→SQLite ACK/参照更新→ファイル削除 |
+| iPhone / Mac | pendingの同じbytes・IDを順番に再送する。DB確定後、SQLiteで送信済み版と参照を同時に更新する |
 
 OwnTracksのparser変更は`loader --reprocess`で対象範囲を明示する。通常のID照合はparser版を記録しない。
-Screen Timeの送信完了bytesは残さず、元ファイルの消失だけでbase履歴を無効化しない。
+Screen Timeは元ファイルが消えても、SQLiteの最新送信済みRawとbaseのイベント履歴を保持する。
 全履歴の移行ではbaseをコピーする。FitbitはAPIで再取得可能な範囲、OwnTracksは保存済みGCS Rawからも復元できる。
 
 ## Sourceの分離
@@ -66,7 +66,7 @@ Screen Timeの送信完了bytesは残さず、元ファイルの消失だけでb
 4. 受信サービスが必要なら、Terraformにも追加する
 
 `Source`で決めるのは識別子、dbt selector、必須relation、CLIコマンド、日次処理だけで、取得と保存の方法は各sourceに任せる。
-保存済みRawを読み直すsourceだけが`RawSource`も実装する。対象はOwnTracksだけで、`loader`と`rebuild`もOwnTracks専用とする。
+汎用object loaderでRawを読み直すsourceだけが`RawSource`も実装する。対象はOwnTracksだけで、`loader`と`rebuild`もOwnTracks専用とする。
 FitbitはAPIから取得し直し、Screen TimeはMacのpendingから再送するため実装しない。
 
 ## 運用境界
