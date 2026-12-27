@@ -231,13 +231,9 @@ def _sleep(payload: dict[str, object], point_id: str) -> tuple[Record, ...]:
     cursor = date_cursor(source_date)
     summary = object_dict(payload.get("summary", {}))
     minutes = summary.get("minutesAsleep")
-    metadata = object_dict(payload.get("metadata", {}))
-    main_sleep = _alias(metadata, "mainSleep", "main")
-    nap = metadata.get("nap")
+    main_sleep = _alias(object_dict(payload.get("metadata", {})), "mainSleep", "main")
     if main_sleep is not None and not isinstance(main_sleep, bool):
         raise ValueError("sleep classification must be boolean")
-    if nap is not None and not isinstance(nap, bool):
-        raise ValueError("nap classification must be boolean")
     # Proto3 omits false booleans in JSON. An absent mainSleep flag in Google
     # Health responses means non-main sleep rather than an unknown state.
     if main_sleep is None:
